@@ -26,14 +26,14 @@ ENV LANG=en_US.UTF-8
 ENV LANGUAGE=en_US:en
 ENV LC_ALL=en_US.UTF-8
 
-RUN find / -type f -name "EXTERNALLY-MANAGED" -exec rm {} \;
+RUN find /usr/lib -maxdepth 2 -type f -name "EXTERNALLY-MANAGED" -delete
 
 RUN add-apt-repository --yes ppa:kicad/kicad-10.0-releases \
   && apt-get update \
   && apt-get install -y --no-install-recommends \
-     kicad=10.0.8~ubuntu24.04.1 \
-     kicad-footprints=10.0.8~ubuntu24.04.1 \
-     kicad-symbols=10.0.8~ubuntu24.04.1 \
+     kicad=10.0.9~ubuntu24.04.1 \
+     kicad-footprints=10.0.9~ubuntu24.04.1 \
+     kicad-symbols=10.0.9~ubuntu24.04.1 \
   && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONPATH="/usr/lib/python3/dist-packages"

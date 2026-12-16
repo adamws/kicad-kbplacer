@@ -304,6 +304,9 @@ jobs:
             elif [ "<<parameters.kicad-version>>" = "10.0.8" ]; then
               revision=b66586a509959506f02006c17fa388d2b792d4ba
               filepath=Casks/k/kicad.rb
+            elif [ "<<parameters.kicad-version>>" = "10.0.9" ]; then
+              revision=9dd850da20dfd01f708de0f87db1618f93dc4a3c
+              filepath=Casks/k/kicad.rb
             else
               echo "Unsupported KiCad version!"
             fi
@@ -516,12 +519,12 @@ workflows:
                 - 7.0.11-mantic
                 - 8.0.9-jammy
                 - 9.0.9-noble
-                - 10.0.8-noble
+                - 10.0.9-noble
       - test-linux-performance:
           matrix:
             parameters:
               version:
-                - 10.0.8-noble
+                - 10.0.9-noble
       - collect-coverage:
           requires:
             - test-linux
@@ -534,27 +537,27 @@ workflows:
               kicad-version:
                 - 8.0.9
                 - 9.0.8
-                - 10.0.8
+                - 10.0.9
       - test-macos:
           matrix:
             parameters:
               kicad-version:
                 - 8.0.9
                 - 9.0.8
-                - 10.0.8
+                - 10.0.9
       - run-tools-sanity-checks:
           matrix:
             parameters:
               version:
                 - 8.0.9-jammy
                 - 9.0.9-noble
-                - 10.0.8-noble
+                - 10.0.9-noble
       - run-schematic-generation-sanity-checks:
           matrix:
             parameters:
               version:
                 - 9.0.9-noble
-                - 10.0.8-noble
+                - 10.0.9-noble
       - create-pcm-package:
           requires: &required-tests
             - test-linux
