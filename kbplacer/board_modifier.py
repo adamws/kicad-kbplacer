@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import pcbnew
 
 from .element_position import Side
+from .geometry_backend import GEOMETRY, Geometry
 
 
 def ensure_swig_iterator_next() -> None:
@@ -366,24 +367,22 @@ def get_netclass(
             return board.GetAllNetClasses()["Default"]
 
 
-def get_effective_shape(item: pcbnew.BOARD_ITEM) -> pcbnew.SHAPE:
-    if KICAD_VERSION < (9, 0, 0):
-        return item.GetEffectiveShape()
-    else:
-        return item.GetEffectiveShape(item.GetLayer())
-
-
 class BoardModifier:
-    def __init__(self, board: pcbnew.BOARD) -> None:
+    def __init__(
+        self, board: pcbnew.BOARD, geometry: Optional[Geometry] = None
+    ) -> None:
         self.board = board
+        # KiCad's own geometry before 10, kbplacer's from 10 (see geometry_backend)
+        self.geometry = geometry if geometry is not None else GEOMETRY
 
     def get_connectivity(self) -> pcbnew.CONNECTIVITY_DATA:
         self.board.BuildConnectivity()
         return self.board.GetConnectivity()
 
     def _test_collision_track_without_net(self, track: pcbnew.PCB_TRACK) -> bool:
+        geometry = self.geometry
         collide_list = []
-        track_shape = get_effective_shape(track)
+        shape = geometry.track(track)
         track_start = track.GetStart()
         track_end = track.GetEnd()
         # connectivity needs to be last,
@@ -391,24 +390,26 @@ class BoardModifier:
         connectivity = self.get_connectivity()
         for f in self.board.GetFootprints():
             reference = f.GetReference()
-            hull = f.GetBoundingHull()
-            if hit_test_result := hull.Collide(track_shape):
+            hull = geometry.footprint_hull(f)
+            if hull is not None and geometry.collide(hull, shape):
                 for p in f.Pads():
                     pad_name = p.GetName()
-                    pad_shape = get_effective_shape(p)
+                    p_shape = geometry.pad(p)
 
                     # if track starts or ends in pad then assume that
                     # this collision is expected, with the exception of case
                     # where track already has netlist set and it is different
                     # than pad's netlist or pad has `NPTH` attribute
-                    if p.HitTest(track_start) or p.HitTest(track_end):
+                    if geometry.pad_hit_test(
+                        p, p_shape, track_start
+                    ) or geometry.pad_hit_test(p, p_shape, track_end):
                         logger.debug(
                             "Track collision ignored, track starts or ends "
                             f"in pad {reference}:{pad_name}"
                         )
                     else:
-                        hit_test_result = pad_shape.Collide(
-                            track_shape, get_clearance(p, track)
+                        hit_test_result = geometry.collide(
+                            p_shape, shape, get_clearance(p, track)
                         )
                         on_same_layer = p.IsOnLayer(track.GetLayer())
                         if hit_test_result and on_same_layer:
@@ -448,8 +449,8 @@ class BoardModifier:
                                 "which leads to that pad"
                             )
                             collide_list.remove(collision)
-                elif hit_test_result := get_effective_shape(t).Collide(
-                    track_shape, get_clearance(t, track)
+                elif geometry.collide(
+                    geometry.track(t), shape, get_clearance(t, track)
                 ):
                     logger.debug(f"Track collide with another track: {track_uuid}")
                     collide_list.append(t)
@@ -464,15 +465,20 @@ class BoardModifier:
         return len(collide_list) != 0
 
     def _test_collision_track_with_net(self, track: pcbnew.PCB_TRACK) -> bool:
+        geometry = self.geometry
         track_netcode = track.GetNetCode()
-        track_shape = get_effective_shape(track)
+        shape = geometry.track(track)
         track_layer = track.GetLayer()
         for item in self.board.AllConnectedItems():
             if track_netcode == item.GetNetCode():
                 continue
 
-            item_shape = get_effective_shape(item)
-            if item_shape.Collide(track_shape, get_clearance(item, track)):
+            # only tracks, arcs, vias and pads block a track; the rest
+            # (zones, graphic shapes, which KiCad 10 also returns here) don't
+            item_geometry = geometry.item(item)
+            if item_geometry is None:
+                continue
+            if geometry.collide(item_geometry, shape, get_clearance(item, track)):
                 if isinstance(item.Cast(), pcbnew.PCB_TRACK):
                     if item.GetLayer() == track_layer:
                         return True
@@ -483,7 +489,6 @@ class BoardModifier:
                         or pad.GetAttribute == pcbnew.PAD_ATTRIB_NPTH
                     ):
                         return True
-                # pcbnew.ZONE is remaining possibility but we do not handle it
         return False
 
     def test_track_collision(self, track: pcbnew.PCB_TRACK) -> bool:

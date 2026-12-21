@@ -19,6 +19,11 @@ from kbplacer.board_modifier import (
     set_side,
 )
 from kbplacer.element_position import Side
+from kbplacer.geometry_backend import (
+    PYTHON_GEOMETRY_SINCE,
+    KicadGeometry,
+    PythonGeometry,
+)
 
 from .conftest import (
     KICAD_VERSION,
@@ -31,6 +36,27 @@ from .conftest import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.fixture(
+    autouse=True,
+    params=[
+        pytest.param(KicadGeometry, id="kicad-geometry"),
+        pytest.param(
+            PythonGeometry,
+            id="python-geometry",
+            marks=pytest.mark.skipif(
+                KICAD_VERSION < PYTHON_GEOMETRY_SINCE,
+                reason="Python geometry is used from KiCad 10 only",
+            ),
+        ),
+    ],
+)
+def geometry(request, monkeypatch):
+    """Run every test with both geometries where both can be used (KiCad 10)."""
+    selected = request.param()
+    monkeypatch.setattr("kbplacer.board_modifier.GEOMETRY", selected)
+    return selected
 
 
 class TrackToElementPosition(enum.Enum):
