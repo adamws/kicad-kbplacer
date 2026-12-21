@@ -16,7 +16,7 @@ from kbplacer.defaults import DEFAULT_DIODE_POSITION
 from kbplacer.element_position import ElementInfo, PositionOption
 from kbplacer.kbplacer_plugin import PluginSettings, run_board
 
-from .conftest import get_footprints_dir, prepare_project_file
+from .conftest import generate_render, get_footprints_dir, prepare_project_file
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +63,12 @@ LAYOUT_65: List = [
 
 @pytest.mark.performance
 def test_performance_65percent_all_features(
-    tmp_path: Path,
+    tmpdir,
     request: pytest.FixtureRequest,
     benchmark,
 ) -> None:
+    # `tmpdir`, not `tmp_path`: the report hook takes images from tmpdir/report
+    tmp_path = Path(tmpdir)
     layout_path = tmp_path / "layout.json"
     layout_path.write_text(json.dumps(LAYOUT_65))
     footprints_dir = get_footprints_dir(request)
@@ -98,11 +100,13 @@ def test_performance_65percent_all_features(
     rounds = request.config.getoption("--benchmark-rounds")
 
     run_counter = itertools.count()
+    generated: List[Path] = []
 
     def setup():
         """Called before each timed invocation; not included in the measurement."""
         i = next(run_counter)
         pcb_path = tmp_path / f"keyboard_{i}.kicad_pcb"
+        generated.append(pcb_path)
         # .kicad_pro must exist so NewBoard() picks up netclass settings.
         prepare_project_file(request, pcb_path)
         settings = dataclasses.replace(settings_template, pcb_file_path=str(pcb_path))
@@ -119,3 +123,7 @@ def test_performance_65percent_all_features(
         iterations=1,
         warmup_rounds=0,
     )
+
+    # render the last generated board into report.html, outside the measurement,
+    # to see at a glance that the benchmark placed and routed what it should
+    generate_render(request, generated[-1])
