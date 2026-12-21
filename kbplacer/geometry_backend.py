@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Geometry used by the router and the board outline, chosen by KiCad version.
+"""Geometry and connectivity used by the router and the board outline, chosen
+by KiCad version.
 
 - KiCad < 10: :class:`KicadGeometry`, KiCad's own shapes through SWIG
   (``GetEffectiveShape``, ``SHAPE::Collide``, ``SHAPE_POLY_SET``). It is C++ and
@@ -22,9 +23,11 @@ from typing import Any, List, Optional, Sequence, Tuple, Union
 import pcbnew
 
 from . import geometry
+from .connectivity import PAD, TRACK_KINDS, Connectivity
 from .geometry import Point
 from .swig_geometry import (
     KICAD_VERSION,
+    connectivity_items,
     footprint_hull,
     pad_shape,
     track_shape,
@@ -39,6 +42,52 @@ def _effective_shape(item: pcbnew.BOARD_ITEM) -> pcbnew.SHAPE:
     if KICAD_VERSION < (9, 0, 0):
         return item.GetEffectiveShape()
     return item.GetEffectiveShape(item.GetLayer())
+
+
+class KicadConnectivity:
+    """KiCad's ``CONNECTIVITY_DATA`` of the board as it is now."""
+
+    def __init__(self, board: pcbnew.BOARD) -> None:
+        # also gives nets to the tracks and vias connected to pads
+        board.BuildConnectivity()
+        self._data = board.GetConnectivity()
+
+    def connected_tracks(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+        return list(self._data.GetConnectedTracks(item))
+
+    def connected_pads(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+        return list(self._data.GetConnectedPads(item))
+
+    def is_dangling(self, track: pcbnew.PCB_TRACK) -> bool:
+        if KICAD_VERSION >= (7, 0, 7):
+            return self._data.TestTrackEndpointDangling(track, False)
+        return self._data.TestTrackEndpointDangling(track)
+
+
+class PythonConnectivity:
+    """:mod:`kbplacer.connectivity` of the board as it is now. Answers with the
+    board's objects, as ``CONNECTIVITY_DATA`` does, and like KiCad's gives
+    nets to the tracks and vias it connects to pads."""
+
+    def __init__(self, board: pcbnew.BOARD) -> None:
+        self._data = Connectivity(connectivity_items(board))
+        for key, net in self._data.propagate_nets().items():
+            self._data.items[key].obj.SetNetCode(net)
+
+    def _connected(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+        # items connectivity leaves out (not on enabled copper) touch nothing
+        own = self._data.items.get(int(item.this))
+        return [] if own is None else self._data.connected(own)
+
+    def connected_tracks(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+        return [c.obj for c in self._connected(item) if c.kind in TRACK_KINDS]
+
+    def connected_pads(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+        return [c.obj for c in self._connected(item) if c.kind == PAD]
+
+    def is_dangling(self, track: pcbnew.PCB_TRACK) -> bool:
+        own = self._data.items.get(int(track.this))
+        return False if own is None else self._data.is_dangling(own)
 
 
 class KicadGeometry:
@@ -62,6 +111,9 @@ class KicadGeometry:
         self, pad: pcbnew.PAD, shape: Shape, point: pcbnew.VECTOR2I
     ) -> bool:
         return pad.HitTest(point)
+
+    def connectivity(self, board: pcbnew.BOARD) -> KicadConnectivity:
+        return KicadConnectivity(board)
 
     def offset_outline(
         self, points: Sequence[Point], delta: int
@@ -110,6 +162,9 @@ class PythonGeometry:
         self, pad: pcbnew.PAD, shape: Shape, point: pcbnew.VECTOR2I
     ) -> bool:
         return geometry.hit_test(shape, (point.x, point.y))
+
+    def connectivity(self, board: pcbnew.BOARD) -> PythonConnectivity:
+        return PythonConnectivity(board)
 
     def offset_outline(
         self, points: Sequence[Point], delta: int

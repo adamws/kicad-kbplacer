@@ -20,6 +20,7 @@ from typing import List, Optional, Tuple
 
 import pcbnew
 
+from .connectivity import ARC, PAD, TRACK, VIA, Item
 from .geometry import (
     Capsule,
     Compound,
@@ -150,3 +151,79 @@ def track_shape(track: pcbnew.PCB_TRACK, layer: Optional[int] = None) -> Shape:
             arc_points((start.x, start.y), (mid.x, mid.y), (end.x, end.y)), radius
         )
     return Capsule((start.x, start.y), (end.x, end.y), radius)
+
+
+def _copper_layers(item: pcbnew.BOARD_ITEM, enabled: pcbnew.LSET) -> List[int]:
+    return [layer for layer in item.GetLayerSet().CuStack() if enabled.Contains(layer)]
+
+
+def connectivity_items(board: pcbnew.BOARD) -> List[Item]:
+    """The board's pads, tracks, arcs and vias, for :class:`Connectivity`."""
+    enabled = board.GetEnabledLayers()
+    items: List[Item] = []
+    for track in board.GetTracks():
+        kind = track.Type()
+        if kind == pcbnew.PCB_VIA_T:
+            via = track.Cast()
+            layers = _copper_layers(via, enabled)
+            if not layers:
+                continue
+            pos = via.GetPosition()
+            item = Item(
+                key=int(via.this),
+                kind=VIA,
+                net=via.GetNetCode(),
+                shapes={layer: track_shape(via, layer) for layer in layers},
+                layer=via.TopLayer(),
+                start=(pos.x, pos.y),
+                fixed_net=via.GetIsFree(),
+                obj=via,
+            )
+        elif kind in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T):
+            layer = track.GetLayer()
+            if not enabled.Contains(layer) or not pcbnew.IsCopperLayer(layer):
+                continue
+            start, end = track.GetStart(), track.GetEnd()
+            item = Item(
+                key=int(track.this),
+                kind=ARC if kind == pcbnew.PCB_ARC_T else TRACK,
+                net=track.GetNetCode(),
+                shapes={layer: track_shape(track)},
+                layer=layer,
+                start=(start.x, start.y),
+                end=(end.x, end.y),
+                width=track.GetWidth(),
+                obj=track,
+            )
+        else:
+            continue
+        items.append(item)
+    through_hole = (pcbnew.PAD_ATTRIB_PTH,)
+    for footprint in board.GetFootprints():
+        for pad in footprint.Pads():
+            # false for an NPTH pad without annular ring, a bare hole
+            if not pad.IsOnCopperLayer():
+                continue
+            layers = _copper_layers(pad, enabled)
+            if not layers:
+                continue
+            pos = pad.GetPosition()
+            cu_stack = list(pad.GetLayerSet().CuStack())
+            items.append(
+                Item(
+                    key=int(pad.this),
+                    kind=PAD,
+                    net=pad.GetNetCode(),
+                    shapes={layer: pad_shape(pad, layer) for layer in layers},
+                    layer=(
+                        pcbnew.F_Cu
+                        if pad.GetAttribute() in through_hole
+                        else cu_stack[0]
+                    ),
+                    start=(pos.x, pos.y),
+                    fixed_net=True,
+                    free_pad=pad.IsFreePad(),
+                    obj=pad,
+                )
+            )
+    return items

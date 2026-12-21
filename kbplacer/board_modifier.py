@@ -10,12 +10,18 @@ import logging
 import math
 import re
 from collections import defaultdict
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import pcbnew
 
 from .element_position import Side
-from .geometry_backend import GEOMETRY, Geometry, Shape
+from .geometry_backend import (
+    GEOMETRY,
+    Geometry,
+    KicadConnectivity,
+    PythonConnectivity,
+    Shape,
+)
 
 
 def ensure_swig_iterator_next() -> None:
@@ -382,9 +388,10 @@ class BoardModifier:
         self.geometry = geometry if geometry is not None else GEOMETRY
         self._shapes: Optional[List[_FootprintShapes]] = None
 
-    def get_connectivity(self) -> pcbnew.CONNECTIVITY_DATA:
-        self.board.BuildConnectivity()
-        return self.board.GetConnectivity()
+    def get_connectivity(self) -> Union[KicadConnectivity, PythonConnectivity]:
+        """Connectivity of the board as it is now (KiCad's before 10, kbplacer's
+        from 10, as the geometry)."""
+        return self.geometry.connectivity(self.board)
 
     def _footprint_shapes(self) -> List[_FootprintShapes]:
         """Hull and pad shapes of every footprint, read at the first collision
@@ -457,11 +464,11 @@ class BoardModifier:
                     # ignoring one track means that we can ignore
                     # all other connected to it:
                     tracks_to_clear += [
-                        x.m_Uuid for x in connectivity.GetConnectedTracks(t)
+                        x.m_Uuid for x in connectivity.connected_tracks(t)
                     ]
                     # check if connection to this track clears pad collision:
                     connected_pads_ids = [
-                        x.m_Uuid for x in connectivity.GetConnectedPads(t)
+                        x.m_Uuid for x in connectivity.connected_pads(t)
                     ]
                     for collision in list(collide_list):
                         if collision.m_Uuid in connected_pads_ids:
