@@ -39,7 +39,7 @@ test-perf version=default_version:
         bash -c "pip3 install --no-cache-dir hatch && \
             hatch run test:test --no-cov --profile \
                 -k '2x3-rotations-custom-diode and RAW and PRESET' tests/ && \
-            hatch run test:benchmark --benchmark-rounds 3"
+            hatch run test:benchmark --benchmark-rounds 3 --html=report-benchmark.html"
 
 # === Tools ===
 

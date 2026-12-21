@@ -16,6 +16,7 @@ import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from html import escape
 from pathlib import Path
 from typing import Tuple, Union
 
@@ -610,6 +611,54 @@ def image_to_base64(path):
     return f"data:{mime[0]};base64,{b64}"
 
 
+def benchmark_table_html(name: str, metadata) -> str:
+    """The table pytest-benchmark prints at the end of a run, for report.html,
+    headed with the KiCad version and geometry so CI runs can be compared."""
+    # imported here, not at the top: conftest also serves plugin installation
+    # tests, which must import kbplacer from the installed plugin
+    from kbplacer.geometry_backend import GEOMETRY  # noqa: PLC0415
+
+    stats = metadata.stats
+    unit, scale = "s", 1.0
+    if stats.min < 1e-3:  # noqa: PLR2004
+        unit, scale = "us", 1e6
+    elif stats.min < 1:
+        unit, scale = "ms", 1e3
+    columns = ["Min", "Max", "Mean", "StdDev", "Median", "IQR"]
+    values = [
+        stats.min,
+        stats.max,
+        stats.mean,
+        stats.stddev,
+        stats.median,
+        stats.iqr,
+    ]
+    header_name = f"Name (time in {unit})"
+    width = max(len(header_name), len(name)) + 4
+    header = f"{header_name:<{width}}" + "".join(f"{c:>8}" for c in columns)
+    header += f"{'Outliers':>10}{'OPS':>8}{'Rounds':>8}{'Iterations':>12}"
+    row = f"{name:<{width}}" + "".join(f"{v * scale:>8.4f}" for v in values)
+    row += f"{stats.outliers:>10}{stats.ops:>8.4f}{stats.rounds:>8}"
+    row += f"{metadata.iterations:>12}"
+    rule = "-" * len(header)
+    text = "\n".join(
+        [
+            f"KiCad {pcbnew.Version()}, geometry: {GEOMETRY.name}",
+            rule,
+            header,
+            rule,
+            row,
+            rule,
+            "",
+            "Legend:",
+            "  Outliers: 1 Standard Deviation from Mean; 1.5 IQR (InterQuartile "
+            "Range) from 1st Quartile and 3rd Quartile.",
+            "  OPS: Operations Per Second, computed as 1 / Mean",
+        ]
+    )
+    return f"<pre>{escape(text)}</pre>"
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     pytest_html = item.config.pluginmanager.getplugin("html")
@@ -629,6 +678,14 @@ def pytest_runtest_makereport(item, call):
             for url in urls:
                 with open(url, "r") as f:
                     extras.append(pytest_html.extras.url(f.read()))
+        benchmark = item.funcargs.get("benchmark")
+        # `stats` stays None when benchmarks are disabled (the default)
+        if benchmark is not None and getattr(benchmark, "stats", None) is not None:
+            extras.append(
+                pytest_html.extras.html(
+                    benchmark_table_html(item.name, benchmark.stats)
+                )
+            )
         report.extras = extras
 
 
