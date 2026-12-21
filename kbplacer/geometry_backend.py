@@ -26,7 +26,6 @@ from .geometry import Point
 from .swig_geometry import (
     KICAD_VERSION,
     footprint_hull,
-    item_shape,
     pad_shape,
     track_shape,
 )
@@ -42,15 +41,6 @@ def _effective_shape(item: pcbnew.BOARD_ITEM) -> pcbnew.SHAPE:
     return item.GetEffectiveShape(item.GetLayer())
 
 
-def _collides_with_tracks(item: pcbnew.BOARD_ITEM) -> bool:
-    return item.Type() in (
-        pcbnew.PCB_PAD_T,
-        pcbnew.PCB_TRACE_T,
-        pcbnew.PCB_ARC_T,
-        pcbnew.PCB_VIA_T,
-    )
-
-
 class KicadGeometry:
     """KiCad's own geometry through SWIG."""
 
@@ -61,10 +51,6 @@ class KicadGeometry:
 
     def pad(self, pad: pcbnew.PAD) -> Shape:
         return _effective_shape(pad)
-
-    def item(self, item: pcbnew.BOARD_ITEM) -> Optional[Shape]:
-        """Shape of a pad, track, arc or via; ``None`` for anything else."""
-        return _effective_shape(item) if _collides_with_tracks(item) else None
 
     def footprint_hull(self, footprint: pcbnew.FOOTPRINT) -> Optional[Shape]:
         return footprint.GetBoundingHull()
@@ -113,10 +99,6 @@ class PythonGeometry:
 
     def pad(self, pad: pcbnew.PAD) -> Shape:
         return pad_shape(pad)
-
-    def item(self, item: pcbnew.BOARD_ITEM) -> Optional[Shape]:
-        """Shape of a pad, track, arc or via; ``None`` for anything else."""
-        return item_shape(item)
 
     def footprint_hull(self, footprint: pcbnew.FOOTPRINT) -> Optional[Shape]:
         return footprint_hull(footprint)

@@ -150,14 +150,3 @@ def track_shape(track: pcbnew.PCB_TRACK, layer: Optional[int] = None) -> Shape:
             arc_points((start.x, start.y), (mid.x, mid.y), (end.x, end.y)), radius
         )
     return Capsule((start.x, start.y), (end.x, end.y), radius)
-
-
-def item_shape(item: pcbnew.BOARD_ITEM) -> Optional[Shape]:
-    """Shape of a pad, track, arc or via on its own layer; ``None`` for items
-    kbplacer doesn't collide with (zones)."""
-    kind = item.Type()
-    if kind == pcbnew.PCB_PAD_T:
-        return pad_shape(pcbnew.Cast_to_PAD(item))
-    if kind in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T, pcbnew.PCB_VIA_T):
-        return track_shape(item.Cast())
-    return None
