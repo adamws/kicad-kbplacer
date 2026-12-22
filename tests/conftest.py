@@ -36,7 +36,6 @@ Box = Tuple[Numeric, Numeric, Numeric, Numeric]
 
 version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", pcbnew.Version())
 KICAD_VERSION = tuple(map(int, version_match.groups())) if version_match else ()
-MIN_KICAD_VERSION = 6
 logger = logging.getLogger(__name__)
 
 # The `skip` package (used by the schematic builder) is very chatty at DEBUG/INFO
@@ -74,6 +73,14 @@ def pytest_addoption(parser) -> None:
         "--save-results-as-reference",
         action="store_true",
         help="Save test results as expected results."
+        "This option is for updating expected results and NOT for testing",
+        default=False,
+    )
+    parser.addoption(
+        "--save-boards-as-reference",
+        action="store_true",
+        help="Save boards produced by example tests as reference boards, only those "
+        "whose snapshot (tests/board_snapshot.py) changed. Record them on KiCad 10. "
         "This option is for updating expected results and NOT for testing",
         default=False,
     )
@@ -152,34 +159,6 @@ def prepare_report_dir(tmpdir) -> None:
 def get_footprints_dir(request):
     test_dir = Path(request.module.__file__).parent
     return test_dir / "data/footprints/tests.pretty"
-
-
-def get_references_dir(request, example_name, route_option, diode_option):
-    test_dir = Path(request.module.__file__).parent
-    major = get_kicad_major()
-
-    def get_references_dir_for_kicad(major):
-        references_dir = test_dir / f"data/examples-references/kicad{major}"
-        if not references_dir.exists():
-            msg = f"Reference directory '{references_dir}' does not exists"
-            raise RuntimeError(msg)
-        return references_dir / f"{example_name}/{route_option}-{diode_option}"
-
-    # if reference for given major version does not exist, try to use previous one
-    while major >= MIN_KICAD_VERSION:
-        references_dir = get_references_dir_for_kicad(major)
-        if references_dir.exists():
-            return references_dir
-        major -= 1
-
-    # could not find reference files
-    return None
-
-
-def request_to_references_dir(request):
-    _, test_parameters = request.node.name.split("[")
-    example_name, route_option, diode_option, *_ = test_parameters[:-1].split(";")
-    return get_references_dir(request, example_name, route_option, diode_option)
 
 
 def merge_bbox(left: Box, right: Box) -> Box:
@@ -313,15 +292,6 @@ def generate_render(
         shrink_svg(tree, margin=1)
         tree.write(f"{layers_dir}/{layer_name}.svg")
         os.remove(f"{destination_dir}/{pcb_name}-{layer_name}.svg")
-
-    if request.config.getoption("--save-results-as-reference"):
-        references_dir = request_to_references_dir(request)
-        references_dir.mkdir(parents=True, exist_ok=True)
-
-        for layer_name, _ in plot_plan:
-            if "Silkscreen" not in layer_name:
-                filepath = os.path.join(layers_dir, f"{layer_name}.svg")
-                shutil.copy(filepath, references_dir)
 
     new_tree = None
     new_root = None
@@ -493,7 +463,7 @@ def prepare_project_file(request, board_path: Union[str, os.PathLike]) -> None:
     if major == 9 or major == 10:
         # reuse previous project files for kicad 9 and 10
         major = 8
-    templates_dir = test_dir / f"data/examples-references/kicad{major}/kicad-defaults"
+    templates_dir = test_dir / f"data/kicad-defaults/kicad{major}"
 
     destination = Path(board_path).parent
     name = Path(board_path).stem

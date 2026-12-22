@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import difflib
 import glob
 import logging
 import os
@@ -12,15 +11,17 @@ import re
 import shutil
 import subprocess
 import textwrap
-import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from pathlib import Path
-from typing import cast
 
 import pcbnew
 import pytest
-from xmldiff import actions, main
 
+from .board_snapshot import (
+    compare_snapshots,
+    save_snapshot,
+    snapshot_board,
+)
 from .conftest import (
     KICAD_VERSION,
     add_track,
@@ -29,7 +30,6 @@ from .conftest import (
     generate_drc,
     generate_render,
     get_footprints_dir,
-    get_references_dir,
     pointMM,
     prepare_project_file,
     rotate,
@@ -39,6 +39,11 @@ from .conftest import (
 logger = logging.getLogger(__name__)
 
 PROJECT_NAME = "keyboard"
+
+REFERENCES_DIR = Path(__file__).parent / "data/examples-references"
+# KiCad 8, 9 and 10 produce identical boards. On KiCad 6/7 the board outline offsetting
+# differs, so the outline is not compared there
+SNAPSHOT_IGNORED = ("outline",) if KICAD_VERSION < (8, 0, 0) else ()
 
 
 @pytest.fixture
@@ -142,83 +147,51 @@ def kbplacer_gui_process(
     return _process
 
 
-def assert_group(expected: ET.Element, actual: ET.Element) -> None:
-    expected_str = ET.tostring(expected).decode()
-    actual_str = ET.tostring(actual).decode()
-
-    edit_script = None
-    try:
-        edit_script = main.diff_texts(
-            expected_str, actual_str, diff_options={"F": 0, "ratio_mode": "accurate"}
-        )
-    except Exception as e:
-        logger.warning(f"Running diff on xml failed: {e}")
-        diff = difflib.unified_diff(expected_str.splitlines(), actual_str.splitlines())
-        for d in diff:
-            logger.info(d)
-        assert False, "Difference probably found"
-
-    if edit_script and any(type(node) != actions.MoveNode for node in edit_script):
-        logger.info("Difference found")
-        diff = difflib.unified_diff(expected_str.splitlines(), actual_str.splitlines())
-        for d in diff:
-            logger.info(d)
-
-        logger.info("Evaluating rules exceptions")
-        differences = [node for node in edit_script if type(node) != actions.MoveNode]
-
-        for node in list(differences):
-            logger.info(f"Action node: {node}")
-            if type(node) == actions.UpdateAttrib and node.name == "textLength":
-                # let 'textLength' attributes to differ:
-                logger.info("'textLength' attribute is allowed to be different")
-                differences.remove(node)
-
-        assert not differences, "Not allowed differences found"
-    else:
-        logger.info("No differences found")
+def get_reference_board(
+    request, example: str, tracks_variant: str, diode_variant: str, name: str = ""
+) -> Path:
+    # one per test function (or per parameter when given `name`): tests of one
+    # example and variant may still differ in net names or footprint library nicknames
+    return (
+        REFERENCES_DIR
+        / f"{example}/{tracks_variant}-{diode_variant}"
+        / f"{name or request.node.originalname}.kicad_pcb"
+    )
 
 
-def assert_kicad_svg(expected: Path, actual: Path) -> None:
-    ns = {"svg": "http://www.w3.org/2000/svg"}
-    expected_root = ET.parse(expected).getroot()
-    expected_groups = expected_root.findall("svg:g", ns)
-
-    actual_root = ET.parse(actual).getroot()
-    actual_groups = actual_root.findall("svg:g", ns)
-
-    assert len(expected_groups) == len(actual_groups)
-
-    if KICAD_VERSION < (8, 0, 0):
-        number_of_groups = len(expected_groups)
-        for i in range(0, number_of_groups):
-            logger.info(
-                f"Analyzing {expected.name} file, group {i+1}/{number_of_groups}"
-            )
-            assert_group(expected_groups[i], actual_groups[i])
-    else:
-        # svgs produced by KiCad 8 have less nested groups, for example circle
-        # elements are not grouped together, in order to re-use existing comparison
-        # logic (used for KiCad 6 & 7) we need to wrap everything with additional
-        # parent group:
-        expected_parent_group = ET.Element("g", ns)
-        actual_parent_group = ET.Element("g", ns)
-
-        for element in expected_groups:
-            expected_parent_group.append(element)
-        for element in actual_groups:
-            actual_parent_group.append(element)
-
-        logger.info(f"Analyzing {expected.name} file")
-        assert_group(expected_parent_group, actual_parent_group)
-
-
-def assert_example(tmpdir, references_dir: Path) -> None:
-    reference_files = get_reference_files(references_dir)
-    logger.debug(f"references: {reference_files}")
-    assert len(reference_files) == 4, "Reference files not found"
-    for path in reference_files:
-        assert_kicad_svg(path, Path(f"{tmpdir}/{PROJECT_NAME}-layers/{path.name}"))
+def assert_board_snapshot(
+    request,
+    tmpdir,
+    pcb_path,
+    example: str,
+    tracks_variant: str,
+    diode_variant: str,
+    reference_name: str = "",
+) -> None:
+    """Compare the board with the reference board, exactly. Both are reduced to
+    snapshots (`board_snapshot.py`) first, so only what kbplacer changes is compared"""
+    actual = snapshot_board(pcb_path)
+    reference = get_reference_board(
+        request, example, tracks_variant, diode_variant, reference_name
+    )
+    save_snapshot(actual, Path(tmpdir) / f"report/{reference.stem}.snapshot.json")
+    if request.config.getoption("--save-boards-as-reference") and (
+        not reference.is_file()
+        or compare_snapshots(snapshot_board(reference), actual) != []
+    ):
+        # KiCad writes new UUIDs on every save, overwrite only real changes
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(pcb_path, reference)
+    assert reference.is_file(), f"Reference board '{reference}' not found"
+    differences = compare_snapshots(snapshot_board(reference), actual, SNAPSHOT_IGNORED)
+    # render the reference only when boards differ, otherwise it duplicates the
+    # actual board in the report. References are saved by KiCad 10, older versions
+    # can't load them
+    if differences and KICAD_VERSION >= (10, 0, 0):
+        expected_copy = Path(tmpdir) / "expected.kicad_pcb"
+        shutil.copy(reference, expected_copy)
+        generate_render(request, expected_copy)
+    assert differences == [], "\n".join(differences)
 
 
 def __get_parameters():
@@ -342,22 +315,6 @@ def __get_parameters():
     return test_params
 
 
-def get_reference_files(references_dir):
-    references = Path(references_dir).glob("*.svg")
-    reference_files = list(references)
-    # ignore silkscreen svg when asserting results.
-    # Plugin does not do anything on those layers and maintaining them
-    # is a bit tedious, for example between 7.0.0 and 7.0.5 there is very
-    # slight difference in silkscreen digits which would be falsely detected
-    # as failure here. The `generate_render` will still produce silkscreen
-    # svg to have nice images in test report but
-    # for checking result it is ignored:
-    reference_files = [
-        item for item in reference_files if "Silkscreen" not in str(item)
-    ]
-    return reference_files
-
-
 def prepare_fp_lib_table(request, tmpdir) -> None:
     test_dir = request.fspath.dirname
 
@@ -388,15 +345,22 @@ def prepare_project(request, tmpdir, example: str, layout_file: str) -> None:
 
 
 def common_board_checks(pcb_path: str) -> None:
-    for t in pcbnew.LoadBoard(pcb_path).GetTracks():
-        assert t.GetNetCode() != 0
+    snapshot = snapshot_board(pcb_path)
+    for t in snapshot["tracks"] + snapshot["arcs"]:
+        assert t[2], f"track without net: {t}"
+    for v in snapshot["vias"]:
+        assert v[5], f"via without net: {v}"
 
 
 @pytest.fixture
 def example_isolation(request, tmpdir):
     @contextmanager
     def _isolation(
-        example: str, layout_file: str, tracks_variant: str, diode_variant: str
+        example: str,
+        layout_file: str,
+        tracks_variant: str,
+        diode_variant: str,
+        reference_name: str = "",
     ):
         prepare_project(request, tmpdir, example, layout_file)
         pcb_path = f"{tmpdir}/{PROJECT_NAME}.kicad_pcb"
@@ -406,10 +370,15 @@ def example_isolation(request, tmpdir):
 
         generate_render(request, pcb_path)
         generate_drc(tmpdir, pcb_path)
-        references_dir = get_references_dir(
-            request, example, tracks_variant, diode_variant
+        assert_board_snapshot(
+            request,
+            tmpdir,
+            pcb_path,
+            example,
+            tracks_variant,
+            diode_variant,
+            reference_name,
         )
-        assert_example(tmpdir, references_dir)
         common_board_checks(pcb_path)
 
     yield _isolation
@@ -516,9 +485,8 @@ def test_saving_connection_template(
         kbplacer_process(
             True, f"D{{}} RELATIVE {template_destination}", layout_path, pcb_path
         )
-        board = pcbnew.LoadBoard(str(template_destination))
-        for t in board.GetTracks():
-            assert t.GetNetCode() != 0
+        for t in snapshot_board(template_destination)["tracks"]:
+            assert t[2], f"track without net: {t}"
     generate_render(request, template_destination)
 
 
@@ -582,15 +550,16 @@ def test_empty_run(
             f.write(state_str)
         kbplacer_gui_process(working_copy, gui_state_file)
 
-    for pcb in [reference_copy, working_copy]:
-        generate_render(request, pcb)
-
+    generate_render(request, working_copy)
     generate_drc(tmpdir, working_copy)
 
-    reference_files = get_reference_files(f"{tmpdir}/keyboard-before-layers")
-    assert len(reference_files) == 4, "Reference files not found"
-    for path in reference_files:
-        assert_kicad_svg(path, Path(f"{tmpdir}/keyboard-after-layers/{path.name}"))
+    differences = compare_snapshots(
+        snapshot_board(reference_copy), snapshot_board(working_copy)
+    )
+    if differences:
+        # render the unchanged board only when it differs, to keep the report small
+        generate_render(request, reference_copy)
+    assert differences == [], "\n".join(differences)
 
 
 def test_empty_run_after_placing_and_routing(
@@ -652,11 +621,21 @@ def test_placing_and_routing_when_reference_pair_rotated(
         pytest.skip(
             "These angles fail on KiCad 6 due to some rounding errors... ignoring"
         )
+    if KICAD_VERSION < (8, 0, 0) and angle in [60, -30]:
+        # one pad and its track end 1 nm away from the KiCad 8-10 result
+        pytest.skip("These angles differ by 1 nm on KiCad 6 and 7... ignoring")
 
     # this scenario reproduces https://github.com/adamws/kicad-kbplacer/issues/17
     example = "2x3-rotations-custom-diode-with-track"
     layout_file = "kle.json"
-    with example_isolation(example, layout_file, "Tracks", "DiodeOption2") as e:
+    with example_isolation(
+        example,
+        layout_file,
+        "Tracks",
+        "DiodeOption2",
+        # result depends on the angle by 1 nm (rotating there and back)
+        reference_name=f"test_placing_and_routing_when_reference_pair_rotated[{angle}]",
+    ) as e:
         layout_path, pcb_path = e
         saved_template_path = Path(pcb_path).parent / "template.kicad_pcb"
 
@@ -679,27 +658,19 @@ def test_placing_and_routing_when_reference_pair_rotated(
     # note that template is always the same because we normalize it
     # (it does not depend on initial rotation)
     assert Path(saved_template_path).is_file()
-    board = pcbnew.LoadBoard(str(saved_template_path))
-    switch = board.FindFootprintByReference("SW1")
-    diode = board.FindFootprintByReference("D1")
-    assert switch.GetPosition().x == 0
-    assert switch.GetPosition().y == 0
-    assert diode.GetPosition().x == -5197000
-    assert diode.GetPosition().y == 4503000
+    template = snapshot_board(saved_template_path)
+    positions = {f["reference"]: f["position"] for f in template["footprints"]}
+    assert positions["SW1"] == [0, 0]
+    assert positions["D1"] == [-5197000, 4503000]
 
-    def tracks_to_sets():
-        starts = []
-        ends = []
-        for t in board.GetTracks():
-            start = t.GetStart()
-            end = t.GetEnd()
-            starts.append((start.x, start.y))
-            ends.append((end.x, end.y))
-        return set(starts), set(ends)
-
-    starts, ends = tracks_to_sets()
-    assert starts == {(-5197000, 3403000), (1618000, 3403000), (2540000, 2481000)}
-    assert ends == {(2540000, -5080000), (1618000, 3403000), (2540000, 2481000)}
+    segments = sorted(t[3:] for t in template["tracks"])
+    assert segments == sorted(
+        [
+            [[-5197000, 3403000], [1618000, 3403000]],
+            [[1618000, 3403000], [2540000, 2481000]],
+            [[2540000, -5080000], [2540000, 2481000]],
+        ]
+    )
 
 
 def __filter_for_board_creation(parameters):
@@ -798,15 +769,26 @@ def test_board_outline_building(
     example_isolation, kbplacer_process, delta, expected_area
 ) -> None:
     def get_area():
-        board = pcbnew.LoadBoard(pcb_path)
-        bbox = board.GetBoardEdgesBoundingBox()
-        width = cast(float, pcbnew.ToMM(bbox.GetWidth()))
-        height = cast(float, pcbnew.ToMM(bbox.GetHeight()))
-        return width * height
+        # bounding box of Edge.Cuts including stroke, like `GetBoardEdgesBoundingBox`
+        outline = snapshot_board(pcb_path)["outline"]
+        if not outline:
+            return 0
+        xs, ys = [], []
+        for _, stroke, *points in outline:
+            for x, y in points:
+                xs += [x - stroke / 2, x + stroke / 2]
+                ys += [y - stroke / 2, y + stroke / 2]
+        return ((max(xs) - min(xs)) / 1e6) * ((max(ys) - min(ys)) / 1e6)
 
     example = "2x2"
     layout_file = "kle.json"
-    with example_isolation(example, layout_file, "NoTracks", "DefaultDiode") as e:
+    with example_isolation(
+        example,
+        layout_file,
+        "NoTracks",
+        "DefaultDiode",
+        reference_name=f"test_board_outline_building[{delta}]",
+    ) as e:
         layout_path, pcb_path = e
         assert get_area() == 0
 
@@ -830,7 +812,6 @@ def test_template_copy_complex(request, tmpdir, kbplacer_process) -> None:
     example_dir = f"{test_dir}/../examples/{example}"
     initial_board = f"{example_dir}/keyboard-before.kicad_pcb"
 
-    # must use PROJECT_NAME, otherwise `assert_example` won't work
     working_copy = f"{tmpdir}/{PROJECT_NAME}.kicad_pcb"
     template_copy = f"{tmpdir}/template.kicad_pcb"
 
@@ -852,8 +833,9 @@ def test_template_copy_complex(request, tmpdir, kbplacer_process) -> None:
         generate_render(request, pcb)
         generate_drc(tmpdir, pcb)
 
-    references_dir = get_references_dir(request, example, "NoTracks", "DefaultDiode")
-    assert_example(tmpdir, references_dir)
+    assert_board_snapshot(
+        request, tmpdir, working_copy, example, "NoTracks", "DefaultDiode"
+    )
 
 
 def test_version(request, package_name, package_path) -> None:
