@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import pcbnew
 
-from .board_modifier import KICAD_VERSION
+from .backend import KICAD_VERSION
 from .builders_commons import matrix_net_name, uses_stabilizer
 from .footprint_loader import (
     FootprintIdentifier,

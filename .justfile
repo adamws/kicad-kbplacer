@@ -31,6 +31,13 @@ test-all:
     done
     exit $overall
 
+# run IPC contract tests inside docker against headless KiCad nightly (`kicad-cli api-server`)
+test-ipc version="nightly-jammy" *args="":
+    docker run --rm \
+        -v "{{justfile_directory()}}:/workspace" -w /workspace \
+        "{{image_prefix}}:{{version}}" \
+        bash -c "pip3 install --no-cache-dir hatch && hatch run test-ipc:test --no-cov -m ipc tests/test_ipc_contract.py {{args}}"
+
 # run performance tests inside docker
 test-perf version=default_version:
     docker run --rm \

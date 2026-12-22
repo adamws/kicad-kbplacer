@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .board_modifier import KICAD_VERSION
+from .backend import KICAD_VERSION
 from .led_schematic_builder import create_led_chain_schematic
 from .project_builder import create_project_file
 from .schematic_builder import create_key_matrix_schematic

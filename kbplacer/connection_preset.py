@@ -19,8 +19,8 @@ from typing import List, Optional
 
 import pcbnew
 
+from .backend import KICAD_VERSION
 from .board_modifier import (
-    KICAD_VERSION,
     duplicate_track,
     get_orientation,
     get_position,

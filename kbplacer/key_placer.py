@@ -28,8 +28,8 @@ from typing import (
 
 import pcbnew
 
+from .backend import KICAD_VERSION
 from .board_modifier import (
-    KICAD_VERSION,
     BoardModifier,
     calculate_distance_matrix,
     duplicate_footprint,

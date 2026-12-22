@@ -23,10 +23,10 @@ from typing import Any, List, Optional, Sequence, Tuple, Union
 import pcbnew
 
 from . import geometry
+from .backend import KICAD_VERSION
 from .connectivity import PAD, TRACK_KINDS, Connectivity
 from .geometry import Point
 from .swig_geometry import (
-    KICAD_VERSION,
     connectivity_items,
     footprint_hull,
     pad_shape,

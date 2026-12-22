@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from __future__ import annotations
+
 import base64
 import ctypes
 import glob
@@ -27,15 +29,19 @@ from pyvirtualdisplay.smartdisplay import DisplayTimeoutError, SmartDisplay
 if sys.platform == "win32":
     from ctypes.wintypes import DWORD, HWND, RECT
 
-import pcbnew
 import svgpathtools
+
+from kbplacer.backend import KICAD_VERSION
+
+try:
+    import pcbnew
+except ImportError:
+    # KiCad >= 11 has no SWIG bindings, only IPC tests (`test_ipc_contract.py`) can run
+    pcbnew = None
 
 Numeric = Union[int, float]
 Box = Tuple[Numeric, Numeric, Numeric, Numeric]
 
-
-version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", pcbnew.Version())
-KICAD_VERSION = tuple(map(int, version_match.groups())) if version_match else ()
 logger = logging.getLogger(__name__)
 
 # The `skip` package (used by the schematic builder) is very chatty at DEBUG/INFO
@@ -47,7 +53,8 @@ def pytest_collection_modifyitems(items) -> None:
     try:
         is_nightly = pcbnew.IsNightlyVersion()
     except AttributeError:
-        is_nightly = False
+        # KiCad 6 has no `IsNightlyVersion`, nightly without `pcbnew` is X.99
+        is_nightly = pcbnew is None and KICAD_VERSION[1:2] == (99,)
 
     for i, item in enumerate(items):
         if item.get_closest_marker("run_first"):
@@ -141,11 +148,29 @@ def prepare_ci_machine() -> None:
         user32.keybd_event(VK_ESCAPE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
 
 
+def get_kicad_config_dir() -> Path:
+    """User settings directory, as KiCad's `SETTINGS_MANAGER.GetUserSettingsPath`"""
+    if pcbnew:
+        return Path(pcbnew.SETTINGS_MANAGER.GetUserSettingsPath())
+    major, minor = KICAD_VERSION[:2]
+    version = f"{major}.{minor}" if minor == 99 else f"{major}.0"
+    if "KICAD_CONFIG_HOME" in os.environ:
+        return Path(os.environ["KICAD_CONFIG_HOME"]) / version
+    if sys.platform == "win32":
+        base = Path(os.environ["APPDATA"])
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Preferences"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "kicad" / version
+
+
 @pytest.fixture(autouse=True, scope="session")
 def prepare_kicad_config() -> None:
+    if not KICAD_VERSION:
+        return
     test_dir = Path(__file__).parent
-    config_path = pcbnew.SETTINGS_MANAGER.GetUserSettingsPath()
-    colors_path = f"{config_path}/colors"
+    colors_path = get_kicad_config_dir() / "colors"
     os.makedirs(colors_path, exist_ok=True)
     if not os.path.exists(f"{colors_path}/user.json"):
         shutil.copy(f"{test_dir}/colors/user.json", colors_path)
@@ -209,37 +234,72 @@ def remove_tags(root, name) -> None:
         root.remove(elem)
 
 
+# file name suffix of each rendered layer -> layer name accepted by `kicad-cli`
+RENDER_LAYERS = {
+    "B_Cu": "B.Cu",
+    "F_Cu": "F.Cu",
+    "B_Silkscreen": "B.SilkS",
+    "F_Silkscreen": "F.SilkS",
+    # on Kicad6 always printed in black, see: https://gitlab.com/kicad/code/kicad/-/issues/10293:
+    "B_Mask": "B.Mask",
+    "F_Mask": "F.Mask",
+}
+
+
+def _render_layer_names() -> list:
+    """Rendered layers in KiCad layer id order, which is the stacking order of the
+    merged report image (ids were renumbered in KiCad 9)"""
+    if KICAD_VERSION >= (9, 0, 0):
+        order = ["F_Cu", "F_Mask", "B_Cu", "B_Mask", "F_Silkscreen", "B_Silkscreen"]
+    else:
+        order = ["F_Cu", "B_Cu", "B_Silkscreen", "F_Silkscreen", "B_Mask", "F_Mask"]
+    return order
+
+
+def _plot_with_kicad_cli(pcb_path: Path, destination_dir: Path) -> None:
+    """KiCad >= 8, does not need `pcbnew`. Same drawing as `_plot_with_plot_controller`,
+    but numbers have 4 decimals instead of 3"""
+    common = [
+        "--exclude-drawing-sheet",
+        "--drill-shape-opt",
+        "0",
+        "--theme",
+        "user",
+    ]
+    layers = _render_layer_names()
+    if KICAD_VERSION >= (9, 0, 0):
+        # one file per layer, named like the GUI plot: <board>-<Layer_Name>.svg
+        commands = [
+            [
+                "--mode-multi",
+                "--layers",
+                ",".join(RENDER_LAYERS[name] for name in layers),
+                "--output",
+                f"{destination_dir}/",
+            ]
+        ]
+    else:
+        commands = [
+            [
+                "--layers",
+                RENDER_LAYERS[name],
+                "--output",
+                f"{destination_dir}/{pcb_path.stem}-{name}.svg",
+            ]
+            for name in layers
+        ]
+    for args in commands:
+        subprocess.run(
+            [kicad_cli(), "pcb", "export", "svg", *args, *common, str(pcb_path)],
+            check=True,
+            capture_output=True,
+        )
+
+
 # pcb plotting based on https://github.com/kitspace/kitspace-v2/tree/master/processor/src/tasks/processKicadPCB
 # and https://gitlab.com/kicad/code/kicad/-/blob/master/demos/python_scripts_examples/plot_board.py
-def generate_render(
-    request,
-    pcb_path: Union[str, os.PathLike],
-    *,
-    destination_dir: Union[str, os.PathLike] = "",
-) -> None:
-    pcb_path = Path(pcb_path)
-    pcb_name = pcb_path.stem
+def _plot_with_plot_controller(pcb_path: Path, destination_dir: Path) -> None:
     board = pcbnew.LoadBoard(str(pcb_path))
-    if destination_dir == "":
-        destination_dir = pcb_path.parent
-
-    destination_dir = Path(destination_dir)
-    layers_dir = destination_dir / f"{pcb_name}-layers"
-    assert destination_dir.is_dir()
-    assert not layers_dir.is_dir()
-
-    os.mkdir(layers_dir)
-
-    plot_layers = [
-        "B_Cu",
-        "F_Cu",
-        "B_Silkscreen",
-        "F_Silkscreen",
-        "Edge_cuts",
-        # on Kicad6 always printed in black, see: https://gitlab.com/kicad/code/kicad/-/issues/10293:
-        "B_Mask",
-        "F_Mask",
-    ]
     plot_control = pcbnew.PLOT_CONTROLLER(board)
     plot_options = plot_control.GetPlotOptions()
     plot_options.SetOutputDirectory(destination_dir)
@@ -254,8 +314,7 @@ def generate_render(
     plot_options.SetNegative(False)
     plot_options.SetPlotReference(True)
     plot_options.SetPlotValue(True)
-    if KICAD_VERSION < (9, 0, 1):
-        plot_options.SetPlotInvisibleText(False)
+    plot_options.SetPlotInvisibleText(False)
     if KICAD_VERSION >= (7, 0, 0):
         plot_options.SetDrillMarksType(pcbnew.DRILL_MARKS_NO_DRILL_SHAPE)
         plot_options.SetSvgPrecision(aPrecision=1)
@@ -263,16 +322,15 @@ def generate_render(
         plot_options.SetDrillMarksType(pcbnew.PCB_PLOT_PARAMS.NO_DRILL_SHAPE)
         plot_options.SetSvgPrecision(aPrecision=1, aUseInch=False)
 
-    plot_plan = []
-    start = pcbnew.PCBNEW_LAYER_ID_START
-    end = pcbnew.PCBNEW_LAYER_ID_START + pcbnew.PCB_LAYER_ID_COUNT
-    for i in range(start, end):
-        name = pcbnew.LayerName(i).replace(".", "_")
-        if name in plot_layers:
-            plot_plan.append((name, i))
-
-    for layer_name, layer_id in plot_plan:
-        plot_control.SetLayer(layer_id)
+    layer_ids = {
+        pcbnew.LayerName(i).replace(".", "_"): i
+        for i in range(
+            pcbnew.PCBNEW_LAYER_ID_START,
+            pcbnew.PCBNEW_LAYER_ID_START + pcbnew.PCB_LAYER_ID_COUNT,
+        )
+    }
+    for layer_name in _render_layer_names():
+        plot_control.SetLayer(layer_ids[layer_name])
         if KICAD_VERSION >= (7, 0, 0):
             plot_control.OpenPlotfile(layer_name, pcbnew.PLOT_FORMAT_SVG)
         else:
@@ -283,6 +341,32 @@ def generate_render(
         plot_control.PlotLayer()
         plot_control.ClosePlot()
 
+
+def generate_render(
+    request,
+    pcb_path: Union[str, os.PathLike],
+    *,
+    destination_dir: Union[str, os.PathLike] = "",
+) -> None:
+    pcb_path = Path(pcb_path)
+    pcb_name = pcb_path.stem
+    if destination_dir == "":
+        destination_dir = pcb_path.parent
+
+    destination_dir = Path(destination_dir)
+    layers_dir = destination_dir / f"{pcb_name}-layers"
+    assert destination_dir.is_dir()
+    assert not layers_dir.is_dir()
+
+    os.mkdir(layers_dir)
+
+    if KICAD_VERSION >= (8, 0, 0):
+        _plot_with_kicad_cli(pcb_path, destination_dir)
+    else:
+        _plot_with_plot_controller(pcb_path, destination_dir)
+
+    plot_plan = [(name, None) for name in _render_layer_names()]
+    for layer_name, _ in plot_plan:
         filepath = os.path.join(destination_dir, f"{pcb_name}-{layer_name}.svg")
         tree = ET.parse(filepath)
         root = tree.getroot()

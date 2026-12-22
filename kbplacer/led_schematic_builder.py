@@ -6,7 +6,7 @@ import logging
 import os
 from typing import List, Optional, Tuple, Union
 
-from .board_modifier import KICAD_VERSION
+from .backend import KICAD_VERSION
 from .footprint_loader import FootprintIdentifier
 from .kle_serial import (
     MatrixAnnotatedKeyboard,

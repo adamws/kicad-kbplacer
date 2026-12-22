@@ -15,7 +15,6 @@ pad accessors assume per-layer padstacks (KiCad >= 9). Only
 
 from __future__ import annotations
 
-import re
 from typing import List, Optional, Tuple
 
 import pcbnew
@@ -32,11 +31,6 @@ from .geometry import (
     rectangle,
     rotate_point,
 )
-
-# not `board_modifier.KICAD_VERSION`: board_modifier imports this module
-# (through geometry_backend)
-_version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", pcbnew.Version())
-KICAD_VERSION = tuple(map(int, _version_match.groups())) if _version_match else ()
 
 
 def footprint_hull_points(footprint: pcbnew.FOOTPRINT) -> List[Tuple[int, int]]:

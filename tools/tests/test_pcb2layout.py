@@ -36,7 +36,7 @@ for path in (TOOLS_DIR, PROJECT_ROOT):
 
 import pcb2layout  # noqa: E402
 
-from kbplacer.board_modifier import KICAD_VERSION  # noqa: E402
+from kbplacer.backend import KICAD_VERSION  # noqa: E402
 from kbplacer.kle_serial import (  # noqa: E402
     Keyboard,
     MatrixAnnotatedKeyboard,

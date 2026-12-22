@@ -43,7 +43,7 @@ PROJECT_NAME = "keyboard"
 REFERENCES_DIR = Path(__file__).parent / "data/examples-references"
 # KiCad 8, 9 and 10 produce identical boards. On KiCad 6/7 the board outline offsetting
 # differs, so the outline is not compared there
-SNAPSHOT_IGNORED = ("outline",) if KICAD_VERSION < (8, 0, 0) else ()
+SNAPSHOT_IGNORED = ("outline",) if KICAD_VERSION and KICAD_VERSION < (8, 0, 0) else ()
 
 
 @pytest.fixture

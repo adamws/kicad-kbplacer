@@ -10,7 +10,7 @@ from typing import List, Optional
 
 import pcbnew
 
-from .board_modifier import KICAD_VERSION
+from .backend import KICAD_VERSION
 from .geometry import convex_hull, round_half_away
 from .geometry_backend import GEOMETRY, Geometry
 from .swig_geometry import footprint_hull_points
