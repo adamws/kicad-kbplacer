@@ -12,7 +12,8 @@ jobs:
       - run:
           name: Prepare tests
           command: |
-            pip3 install --no-cache-dir hatch
+            # resolute image ships standalone hatch, pip cannot install it there
+            command -v hatch >/dev/null || pip3 install --no-cache-dir hatch
       - run:
           name: Run tests
           command: |
@@ -40,7 +41,8 @@ jobs:
       - run:
           name: Prepare tests
           command: |
-            pip3 install --no-cache-dir hatch
+            # resolute image ships standalone hatch, pip cannot install it there
+            command -v hatch >/dev/null || pip3 install --no-cache-dir hatch
       - run:
           name: Run representative test case
           command: |
@@ -118,11 +120,12 @@ jobs:
       - run:
           name: Install dependencies
           command: |
-            python3 -m pip install --upgrade hatch
+            # resolute image ships standalone hatch, pip cannot install it there
+            command -v hatch >/dev/null || python3 -m pip install --upgrade hatch
       - run:
           name: Run tools tests
           command: |
-            hatch run tools:test
+            hatch run tools-pcbnew:test
       - store_artifacts:
           path: report-tools.html
       - run:
@@ -524,12 +527,13 @@ workflows:
                 - 8.0.9-jammy
                 - 9.0.9-noble
                 - 10.0.9-noble
+                - 10.0.9-resolute
       - test-linux-performance:
           matrix:
             parameters:
               version:
                 - 9.0.9-noble
-                - 10.0.9-noble
+                - 10.0.9-resolute
       - collect-coverage:
           requires:
             - test-linux
@@ -556,13 +560,13 @@ workflows:
               version:
                 - 8.0.9-jammy
                 - 9.0.9-noble
-                - 10.0.9-noble
+                - 10.0.9-resolute
       - run-schematic-generation-sanity-checks:
           matrix:
             parameters:
               version:
                 - 9.0.9-noble
-                - 10.0.9-noble
+                - 10.0.9-resolute
       - create-pcm-package:
           requires: &required-tests
             - test-linux

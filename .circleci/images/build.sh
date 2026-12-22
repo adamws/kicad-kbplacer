@@ -15,3 +15,4 @@ build_and_push() {
 }
 
 build_and_push 10.0.9-noble noble/kicad10.Dockerfile
+build_and_push 10.0.9-resolute resolute/kicad10.Dockerfile

@@ -1,5 +1,5 @@
 image_prefix := "admwscki/kicad-kbplacer-primary"
-default_version := "10.0.9-noble"
+default_version := "10.0.9-resolute"
 
 # list available recipes
 default:
@@ -12,18 +12,18 @@ test version=default_version *args="":
     docker run --rm \
         -v "{{justfile_directory()}}:/workspace" -w /workspace \
         "{{image_prefix}}:{{version}}" \
-        bash -c "pip3 install --no-cache-dir hatch && hatch run test:test tests/ {{args}}"
+        bash -c "(command -v hatch >/dev/null || pip3 install --no-cache-dir hatch) && hatch run test:test tests/ {{args}}"
 
 # run tests for all supported KiCad versions, reporting failures at the end
 test-all:
     #!/usr/bin/env bash
     overall=0
-    for version in 6.0.11-lunar 7.0.6-lunar 7.0.11-mantic 8.0.9-jammy 9.0.9-noble 10.0.9-noble; do
+    for version in 6.0.11-lunar 7.0.6-lunar 7.0.11-mantic 8.0.9-jammy 9.0.9-noble 10.0.9-noble 10.0.9-resolute; do
         echo "=== KiCad $version ==="
         docker run --rm \
             -v "{{justfile_directory()}}:/workspace" -w /workspace \
             "{{image_prefix}}:$version" \
-            bash -c "pip3 install -q --no-cache-dir hatch && hatch run test:test -q --override-ini=log_cli=False tests/"
+            bash -c "(command -v hatch >/dev/null || pip3 install -q --no-cache-dir hatch) && hatch run test:test -q --override-ini=log_cli=False tests/"
         if [ $? -ne 0 ]; then
             echo "FAILED: $version"
             overall=1
@@ -36,7 +36,7 @@ test-perf version=default_version:
     docker run --rm \
         -v "{{justfile_directory()}}:/workspace" -w /workspace \
         "{{image_prefix}}:{{version}}" \
-        bash -c "pip3 install --no-cache-dir hatch && \
+        bash -c "(command -v hatch >/dev/null || pip3 install --no-cache-dir hatch) && \
             hatch run test:test --no-cov --profile \
                 -k '2x3-rotations-custom-diode and RAW and PRESET' tests/ && \
             hatch run test:benchmark --benchmark-rounds 3 --html=report-benchmark.html"
@@ -48,7 +48,7 @@ tools-test version=default_version:
     docker run --rm \
         -v "{{justfile_directory()}}:/workspace" -w /workspace \
         "{{image_prefix}}:{{version}}" \
-        bash -c "pip3 install --no-cache-dir hatch && hatch run tools-pcbnew:test"
+        bash -c "(command -v hatch >/dev/null || pip3 install --no-cache-dir hatch) && hatch run tools-pcbnew:test"
 
 # run layout2image tool and write SVG outputs to ./output_svgs/
 tools-layout2image version=default_version:
@@ -58,7 +58,7 @@ tools-layout2image version=default_version:
     docker run --rm \
         -v "{{justfile_directory()}}:/workspace" -w /workspace \
         "{{image_prefix}}:{{version}}" \
-        bash -c "pip3 install --no-cache-dir hatch && \
+        bash -c "(command -v hatch >/dev/null || pip3 install --no-cache-dir hatch) && \
             for layout in 0_sixty arya; do \
                 hatch run tools:layout2image \
                     --in tests/data/via-layouts/\$layout.json \
@@ -70,7 +70,7 @@ tools-kle2kle version=default_version *args="--help":
     docker run --rm \
         -v "{{justfile_directory()}}:/workspace" -w /workspace \
         "{{image_prefix}}:{{version}}" \
-        bash -c "pip3 install --no-cache-dir hatch && hatch run tools:kle2kle {{args}}"
+        bash -c "(command -v hatch >/dev/null || pip3 install --no-cache-dir hatch) && hatch run tools:kle2kle {{args}}"
 
 # Downloads .kicad_pcb from URL (GitHub 'blob' links are converted to raw), recovers
 # its layout with pcb2layout, renders it with layout2image and creates kle-ng link,
@@ -103,7 +103,7 @@ tools-pcb2layout url version=default_version *args="--verify":
         -e NAME="$name" \
         "{{image_prefix}}:{{version}}" \
         bash -c 'set -euo pipefail
-            pip3 install -q --no-cache-dir hatch
+            command -v hatch >/dev/null || pip3 install -q --no-cache-dir hatch
             out="output_pcb2layout/$NAME"
             hatch run tools-pcbnew:pcb2layout --in "$out.kicad_pcb" --out "$out.json" \
                 --force --log-level INFO "$@"
@@ -120,7 +120,7 @@ tools-layout2openscad version=default_version *args="--help":
     docker run --rm \
         -v "{{justfile_directory()}}:/workspace" -w /workspace \
         "{{image_prefix}}:{{version}}" \
-        bash -c "pip3 install --no-cache-dir hatch && hatch run tools-openscad:layout2openscad {{args}}"
+        bash -c "(command -v hatch >/dev/null || pip3 install --no-cache-dir hatch) && hatch run tools-openscad:layout2openscad {{args}}"
 
 # === Schematic ===
 
