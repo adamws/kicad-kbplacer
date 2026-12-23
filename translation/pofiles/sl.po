@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: sl\n"
 "MIME-Version: 1.0\n"
@@ -17,7 +17,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Vtičnik za načrtovanje mehanskih tipkovnic. Omogoča samodejno postavitev tipk \n"
+"Vtičnik za načrtovanje mehanskih tipkovnic. Omogoča samodejno postavitev "
+"tipk \n"
 "na podlagi opisa razporeditve iz "
 
 msgid "Project website - "
@@ -31,6 +32,28 @@ msgstr "Shrani v:"
 
 msgid "Load from:"
 msgstr "Naloži iz:"
+
+msgid "KiCad connection:"
+msgstr "Povezava s KiCadom:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "Vtičnica KiCad API. Izberite drugo, kadar se izvaja več kot en KiCad"
+
+msgid "Connecting..."
+msgstr "Povezovanje..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, nobena shranjena tiskanina ni odprta"
+
+msgid "KiCad is busy"
+msgstr "KiCad je zaseden"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} ni podprt, uporabite njegov lastni gumb vtičnika"
+
+msgid "Not connected"
+msgstr "Ni povezave"
 
 msgid "Keyboard Layout:"
 msgstr "Razporeditev tipkovnice:"

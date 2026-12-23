@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: ro\n"
 "MIME-Version: 1.0\n"
@@ -17,7 +17,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Plugin pentru proiectarea tastaturilor mecanice. Oferă plasarea automată a tastelor \n"
+"Plugin pentru proiectarea tastaturilor mecanice. Oferă plasarea automată a "
+"tastelor \n"
 "pe baza descrierii aranjamentului din "
 
 msgid "Project website - "
@@ -31,6 +32,31 @@ msgstr "Salvează în:"
 
 msgid "Load from:"
 msgstr "Încarcă din:"
+
+msgid "KiCad connection:"
+msgstr "Conexiune KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+"Socketul API-ului KiCad. Selectați altul când rulează mai multe instanțe "
+"KiCad"
+
+msgid "Connecting..."
+msgstr "Se conectează..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, nicio placă salvată nu este deschisă"
+
+msgid "KiCad is busy"
+msgstr "KiCad este ocupat"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr ""
+"KiCad {version} nu este acceptat, folosiți propriul său buton al pluginului"
+
+msgid "Not connected"
+msgstr "Neconectat"
 
 msgid "Keyboard Layout:"
 msgstr "Aranjament tastatură:"

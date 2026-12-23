@@ -3,16 +3,42 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from kbplacer.language import read_language
+from kbplacer.language import KICAD_LANGUAGES, read_language
 
 ROOT = Path(__file__).parents[1]
+PO_FILES = ROOT / "translation/pofiles"
 KICAD_TRANSLATIONS = Path("/usr/share/kicad/internat")
+
+
+def installed_languages():
+    lines = (PO_FILES / "LINGUAS_INSTALL").read_text().splitlines()
+    return [i for i in lines if i and not i.startswith("#")]
+
+
+def test_installed_languages_can_be_selected() -> None:
+    installed = {i.lower() for i in installed_languages()}
+    assert installed == {i.lower() for i in KICAD_LANGUAGES.values()}
+
+
+@pytest.mark.parametrize("language", installed_languages())
+def test_translations_have_the_same_fields(language) -> None:
+    def _text(lines: str) -> str:
+        return "".join(re.findall(r'"(.*)"', lines))
+
+    content = (PO_FILES / f"{language}.po").read_text(encoding="utf-8")
+    # the first one is a header
+    for entry in content.strip().split("\n\n")[1:]:
+        source, translation = map(_text, entry.split("\nmsgstr "))
+        assert translation, source
+        fields = [sorted(re.findall(r"{\w*}", i)) for i in (source, translation)]
+        assert fields[0] == fields[1], source
 
 
 @pytest.mark.parametrize(

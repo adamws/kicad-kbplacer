@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -26,6 +26,27 @@ msgid "Save to:"
 msgstr ""
 
 msgid "Load from:"
+msgstr ""
+
+msgid "KiCad connection:"
+msgstr ""
+
+msgid "Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+
+msgid "Connecting..."
+msgstr ""
+
+msgid "KiCad {version}, no saved board is open"
+msgstr ""
+
+msgid "KiCad is busy"
+msgstr ""
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr ""
+
+msgid "Not connected"
 msgstr ""
 
 msgid "Keyboard Layout:"

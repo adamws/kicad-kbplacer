@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
@@ -29,6 +29,28 @@ msgstr "保存到:"
 
 msgid "Load from:"
 msgstr "加载自:"
+
+msgid "KiCad connection:"
+msgstr "KiCad 连接:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "KiCad API 套接字。运行多个 KiCad 时可选择其他套接字"
+
+msgid "Connecting..."
+msgstr "正在连接..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}，没有打开已保存的电路板"
+
+msgid "KiCad is busy"
+msgstr "KiCad 正忙"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "不支持 KiCad {version}，请使用其自带的插件按钮"
+
+msgid "Not connected"
+msgstr "未连接"
 
 msgid "Keyboard Layout:"
 msgstr "键盘布局:"

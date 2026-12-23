@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: ar\n"
 "MIME-Version: 1.0\n"
@@ -29,6 +29,28 @@ msgstr "حفظ إلى:"
 
 msgid "Load from:"
 msgstr "تحميل من:"
+
+msgid "KiCad connection:"
+msgstr "اتصال KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "مقبس واجهة KiCad API. اختر مقبسًا آخر عند تشغيل أكثر من نسخة من KiCad"
+
+msgid "Connecting..."
+msgstr "جارٍ الاتصال..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}، لا توجد لوحة محفوظة مفتوحة"
+
+msgid "KiCad is busy"
+msgstr "KiCad مشغول"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} غير مدعوم، استخدم زر الإضافة الخاص به"
+
+msgid "Not connected"
+msgstr "غير متصل"
 
 msgid "Keyboard Layout:"
 msgstr "تخطيط لوحة المفاتيح:"

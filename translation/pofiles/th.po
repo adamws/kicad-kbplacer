@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: th\n"
 "MIME-Version: 1.0\n"
@@ -29,6 +29,28 @@ msgstr "บันทึกไปที่:"
 
 msgid "Load from:"
 msgstr "โหลดจาก:"
+
+msgid "KiCad connection:"
+msgstr "การเชื่อมต่อ KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "ซ็อกเก็ตของ KiCad API เลือกอันอื่นเมื่อมี KiCad ทำงานอยู่มากกว่าหนึ่งตัว"
+
+msgid "Connecting..."
+msgstr "กำลังเชื่อมต่อ..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version} ไม่มีบอร์ดที่บันทึกแล้วเปิดอยู่"
+
+msgid "KiCad is busy"
+msgstr "KiCad กำลังทำงานอยู่"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "ไม่รองรับ KiCad {version} ให้ใช้ปุ่มปลั๊กอินของเวอร์ชันนั้นเอง"
+
+msgid "Not connected"
+msgstr "ไม่ได้เชื่อมต่อ"
 
 msgid "Keyboard Layout:"
 msgstr "เลย์เอาต์คีย์บอร์ด:"
@@ -64,8 +86,7 @@ msgid ""
 "Find optimal diode orientation for minimal distance between switch and diode "
 "common net pads"
 msgstr ""
-"ค้นหาทิศทางไดโอดที่เหมาะสมที่สุด "
-"เพื่อให้ระยะห่างระหว่างแพดของเน็ตร่วมของสวิตช์และไดโอดน้อยที่สุด"
+"ค้นหาทิศทางไดโอดที่เหมาะสมที่สุด เพื่อให้ระยะห่างระหว่างแพดของเน็ตร่วมของสวิตช์และไดโอดน้อยที่สุด"
 
 msgid "Switch diodes settings"
 msgstr "การตั้งค่าไดโอดของสวิตช์"

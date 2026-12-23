@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: Russian <https://hosted.weblate.org/projects/kicad-kbplacer/"
 "master-source/ru/>\n"
 "Language: ru\n"
@@ -19,7 +19,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Плагин для проектирования механических клавиатур. Обеспечивает автоматическое размещение клавиш\n"
+"Плагин для проектирования механических клавиатур. Обеспечивает "
+"автоматическое размещение клавиш\n"
 "на основе описания раскладки из "
 
 msgid "Project website - "
@@ -33,6 +34,29 @@ msgstr "Сохранить в:"
 
 msgid "Load from:"
 msgstr "Загрузить из:"
+
+msgid "KiCad connection:"
+msgstr "Соединение с KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "Сокет KiCad API. Выберите другой, если запущено несколько KiCad"
+
+msgid "Connecting..."
+msgstr "Подключение..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, нет открытой сохранённой платы"
+
+msgid "KiCad is busy"
+msgstr "KiCad занят"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr ""
+"KiCad {version} не поддерживается, используйте его собственную кнопку плагина"
+
+msgid "Not connected"
+msgstr "Нет соединения"
 
 msgid "Keyboard Layout:"
 msgstr "Раскладка клавиатуры:"

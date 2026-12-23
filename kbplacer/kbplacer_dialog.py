@@ -848,13 +848,16 @@ class ConnectionWidget(wx.Panel):
             ),
             ConnectionState.NO_BOARD: (
                 self.ORANGE,
-                f"KiCad {version}, " + self._("no saved board is open"),
+                self._("KiCad {version}, no saved board is open").format(
+                    version=version
+                ),
             ),
             ConnectionState.BUSY: (self.ORANGE, self._("KiCad is busy")),
             ConnectionState.UNSUPPORTED: (
                 self.RED,
-                f"KiCad {version} "
-                + self._("is not supported, use its own plugin button"),
+                self._(
+                    "KiCad {version} is not supported, use its own plugin button"
+                ).format(version=version),
             ),
             ConnectionState.DISCONNECTED: (self.RED, self._("Not connected")),
         }[status.state]

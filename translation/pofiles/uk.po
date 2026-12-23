@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: Ukrainian <https://hosted.weblate.org/projects/kicad-kbplacer/"
 "master-source/uk/>\n"
 "Language: uk\n"
@@ -34,6 +34,29 @@ msgstr "Зберегти до:"
 
 msgid "Load from:"
 msgstr "Завантажити з:"
+
+msgid "KiCad connection:"
+msgstr "З'єднання з KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "Сокет KiCad API. Виберіть інший, якщо запущено кілька KiCad"
+
+msgid "Connecting..."
+msgstr "Підключення..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, немає відкритої збереженої плати"
+
+msgid "KiCad is busy"
+msgstr "KiCad зайнятий"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr ""
+"KiCad {version} не підтримується, використовуйте його власну кнопку плагіна"
+
+msgid "Not connected"
+msgstr "Немає з'єднання"
 
 msgid "Keyboard Layout:"
 msgstr "Розкладка клавіатури:"

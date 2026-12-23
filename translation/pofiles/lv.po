@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: lv\n"
 "MIME-Version: 1.0\n"
@@ -17,7 +17,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Spraudnis mehānisko tastatūru projektēšanai. Tas nodrošina automātisku taustiņu izvietošanu \n"
+"Spraudnis mehānisko tastatūru projektēšanai. Tas nodrošina automātisku "
+"taustiņu izvietošanu \n"
 "pēc izkārtojuma apraksta no "
 
 msgid "Project website - "
@@ -31,6 +32,29 @@ msgstr "Saglabāt uz:"
 
 msgid "Load from:"
 msgstr "Ielādēt no:"
+
+msgid "KiCad connection:"
+msgstr "Savienojums ar KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+"KiCad API ligzda. Izvēlieties citu, ja darbojas vairāk nekā viens KiCad"
+
+msgid "Connecting..."
+msgstr "Savienojas..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, nav atvērta neviena saglabāta plate"
+
+msgid "KiCad is busy"
+msgstr "KiCad ir aizņemts"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} netiek atbalstīts, izmantojiet tā paša spraudņa pogu"
+
+msgid "Not connected"
+msgstr "Nav savienojuma"
 
 msgid "Keyboard Layout:"
 msgstr "Tastatūras izkārtojums:"

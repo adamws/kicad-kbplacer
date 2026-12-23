@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: sr\n"
 "MIME-Version: 1.0\n"
@@ -17,7 +17,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Додатак за пројектовање механичких тастатура. Омогућава аутоматско постављање тастера \n"
+"Додатак за пројектовање механичких тастатура. Омогућава аутоматско "
+"постављање тастера \n"
 "на основу описа распореда са "
 
 msgid "Project website - "
@@ -31,6 +32,29 @@ msgstr "Сачувај у:"
 
 msgid "Load from:"
 msgstr "Учитај из:"
+
+msgid "KiCad connection:"
+msgstr "Веза са KiCad-ом:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+"Сокет за KiCad API. Изаберите други када је покренуто више од једног KiCad-а"
+
+msgid "Connecting..."
+msgstr "Повезивање..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, ниједна сачувана плоча није отворена"
+
+msgid "KiCad is busy"
+msgstr "KiCad је заузет"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} није подржан, користите његово сопствено дугме додатка"
+
+msgid "Not connected"
+msgstr "Није повезано"
 
 msgid "Keyboard Layout:"
 msgstr "Распоред тастатуре:"

@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: da\n"
 "MIME-Version: 1.0\n"
@@ -16,7 +16,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Plugin til design af mekaniske tastaturer. Det tilbyder automatisk placering af taster \n"
+"Plugin til design af mekaniske tastaturer. Det tilbyder automatisk placering "
+"af taster \n"
 "baseret på layoutbeskrivelse fra "
 
 msgid "Project website - "
@@ -30,6 +31,28 @@ msgstr "Gem til:"
 
 msgid "Load from:"
 msgstr "Indlæs fra:"
+
+msgid "KiCad connection:"
+msgstr "KiCad-forbindelse:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "Socket til KiCad API. Vælg en anden, når mere end én KiCad kører"
+
+msgid "Connecting..."
+msgstr "Opretter forbindelse..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, intet gemt printkort er åbent"
+
+msgid "KiCad is busy"
+msgstr "KiCad er optaget"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} understøttes ikke, brug dens egen plugin-knap"
+
+msgid "Not connected"
+msgstr "Ikke forbundet"
 
 msgid "Keyboard Layout:"
 msgstr "Tastaturlayout:"

@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: Swedish <https://hosted.weblate.org/projects/kicad-kbplacer/"
 "master-source/sv/>\n"
 "Language: sv\n"
@@ -33,6 +33,28 @@ msgstr "Spara till:"
 
 msgid "Load from:"
 msgstr "Ladda från:"
+
+msgid "KiCad connection:"
+msgstr "KiCad-anslutning:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "Socket för KiCad API. Välj en annan när mer än en KiCad körs"
+
+msgid "Connecting..."
+msgstr "Ansluter..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, inget sparat kretskort är öppet"
+
+msgid "KiCad is busy"
+msgstr "KiCad är upptagen"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} stöds inte, använd dess egen knapp för insticksmodulen"
+
+msgid "Not connected"
+msgstr "Inte ansluten"
 
 msgid "Keyboard Layout:"
 msgstr "Tangentbordslayout:"
@@ -68,13 +90,12 @@ msgid ""
 "Find optimal diode orientation for minimal distance between switch and diode "
 "common net pads"
 msgstr ""
-"Hitta optimal diodorientering för minsta avstånd mellan switchens och diodens"
-" pads på gemensamt nät"
+"Hitta optimal diodorientering för minsta avstånd mellan switchens och "
+"diodens pads på gemensamt nät"
 
 msgid "Switch diodes settings"
 msgstr "Inställningar för switchdioder"
 
-#, fuzzy
 msgid "Additional elements settings"
 msgstr "Inställningar för ytterligare element"
 

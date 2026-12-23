@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: Spanish (Mexico) <https://hosted.weblate.org/projects/kicad-"
 "kbplacer/master-source/es_MX/>\n"
 "Language: es_MX\n"
@@ -33,6 +33,30 @@ msgstr "Guardar en:"
 
 msgid "Load from:"
 msgstr "Cargar desde:"
+
+msgid "KiCad connection:"
+msgstr "Conexión con KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+"Socket de la API de KiCad. Seleccione otro cuando haya más de un KiCad en "
+"ejecución"
+
+msgid "Connecting..."
+msgstr "Conectando..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, no hay ninguna placa guardada abierta"
+
+msgid "KiCad is busy"
+msgstr "KiCad está ocupado"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} no es compatible, use su propio botón del complemento"
+
+msgid "Not connected"
+msgstr "Sin conexión"
 
 msgid "Keyboard Layout:"
 msgstr "Diseño de teclado:"

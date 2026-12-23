@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: none\n"
 "Language: id\n"
 "MIME-Version: 1.0\n"
@@ -15,7 +15,8 @@ msgid ""
 "Plugin for mechanical keyboard design. It features automatic key placement \n"
 "based on layout description from "
 msgstr ""
-"Plugin untuk desain keyboard mekanis. Plugin ini menyediakan penempatan tombol otomatis \n"
+"Plugin untuk desain keyboard mekanis. Plugin ini menyediakan penempatan "
+"tombol otomatis \n"
 "berdasarkan deskripsi tata letak dari "
 
 msgid "Project website - "
@@ -29,6 +30,29 @@ msgstr "Simpan ke:"
 
 msgid "Load from:"
 msgstr "Muat dari:"
+
+msgid "KiCad connection:"
+msgstr "Koneksi KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+"Soket KiCad API. Pilih yang lain jika ada lebih dari satu KiCad yang berjalan"
+
+msgid "Connecting..."
+msgstr "Menghubungkan..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, tidak ada papan tersimpan yang terbuka"
+
+msgid "KiCad is busy"
+msgstr "KiCad sedang sibuk"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} tidak didukung, gunakan tombol plugin miliknya sendiri"
+
+msgid "Not connected"
+msgstr "Tidak terhubung"
 
 msgid "Keyboard Layout:"
 msgstr "Tata Letak Keyboard:"

@@ -1,13 +1,13 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
 "PO-Revision-Date: 2023-07-14 20:04+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: en\n"
 "MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=ASCII\n"
+"Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: pygettext.py 1.5\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
@@ -30,6 +30,29 @@ msgstr "Save to:"
 
 msgid "Load from:"
 msgstr "Load from:"
+
+msgid "KiCad connection:"
+msgstr "KiCad connection:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+
+msgid "Connecting..."
+msgstr "Connecting..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, no saved board is open"
+
+msgid "KiCad is busy"
+msgstr "KiCad is busy"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} is not supported, use its own plugin button"
+
+msgid "Not connected"
+msgstr "Not connected"
 
 msgid "Keyboard Layout:"
 msgstr "Keyboard Layout:"
@@ -103,4 +126,3 @@ msgstr "Open in Keyboard Layout Editor NG"
 
 msgid "Actions"
 msgstr "Actions"
-

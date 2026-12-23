@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-06-04 13:39+0200\n"
-"PO-Revision-Date: 2026-11-01 07:53-0800\n"
-"Last-Translator: Claude Opus 5.5 (AI) <noreply@anthropic.com>\n"
+"POT-Creation-Date: 2026-12-23 15:27+0000\n"
+"PO-Revision-Date: 2026-12-23 16:30+0100\n"
+"Last-Translator: Claude Opus 5.6 (AI) <noreply@anthropic.com>\n"
 "Language-Team: Vietnamese <https://hosted.weblate.org/projects/kicad-"
 "kbplacer/master-source/vi/>\n"
 "Language: vi\n"
@@ -32,6 +32,28 @@ msgstr "Lưu vào:"
 
 msgid "Load from:"
 msgstr "Tải từ:"
+
+msgid "KiCad connection:"
+msgstr "Kết nối KiCad:"
+
+msgid ""
+"Socket of KiCad API. Select another one when more than one KiCad is running"
+msgstr "Socket của KiCad API. Chọn socket khác khi có nhiều KiCad đang chạy"
+
+msgid "Connecting..."
+msgstr "Đang kết nối..."
+
+msgid "KiCad {version}, no saved board is open"
+msgstr "KiCad {version}, không có bo mạch đã lưu nào đang mở"
+
+msgid "KiCad is busy"
+msgstr "KiCad đang bận"
+
+msgid "KiCad {version} is not supported, use its own plugin button"
+msgstr "KiCad {version} không được hỗ trợ, hãy dùng nút plugin riêng của nó"
+
+msgid "Not connected"
+msgstr "Chưa kết nối"
 
 msgid "Keyboard Layout:"
 msgstr "Bố cục bàn phím:"
