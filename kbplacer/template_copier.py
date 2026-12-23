@@ -2,12 +2,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import logging
-
-import pcbnew
-
+from . import backend
+from .backend import duplicate_track
 from .board_modifier import (
-    duplicate_track,
+    Board,
     get_footprint,
     get_orientation,
     get_position,
@@ -17,11 +15,9 @@ from .board_modifier import (
     set_side,
 )
 
-logger = logging.getLogger(__name__)
-
 
 def copy_from_template_to_board(
-    board: pcbnew.BOARD,
+    board: Board,
     template_path: str,
     route_tracks: bool,
 ) -> None:
@@ -29,12 +25,10 @@ def copy_from_template_to_board(
     This method does not copy parts itself - parts to be positioned
     need to be present in board prior to calling this.
     """
-    template = pcbnew.LoadBoard(template_path)
-    footprints = template.GetFootprints()
-    board_nets_by_name = board.GetNetsByName()
+    template = backend.load_board(template_path)
 
-    for footprint in footprints:
-        reference = footprint.GetReference()
+    for footprint in backend.get_footprints(template):
+        reference = backend.get_reference(footprint)
         destination_footprint = get_footprint(board, reference)
 
         side = get_side(footprint)
@@ -46,19 +40,7 @@ def copy_from_template_to_board(
         set_rotation(destination_footprint, orientation)
 
     if route_tracks:
-        tracks = template.GetTracks()
-        for track in tracks:
-            # Clone track but remap netinfo because net codes in template
-            # might be different. Use net names for remapping
-            # (names in template and board under modification must match)
+        for track in backend.get_tracks(template):
             clone = duplicate_track(track)
-            net_name = clone.GetNetname()
-            net_code = clone.GetNetCode()
-            net_info_in_board = board_nets_by_name[net_name]
-            logger.info(
-                f"Cloning track from template: {net_name}:{net_code}"
-                f"-> {net_info_in_board.GetNetname()}:"
-                f"{net_info_in_board.GetNetCode()}",
-            )
-            clone.SetNet(net_info_in_board)
-            board.Add(clone)
+            backend.move_to_net_of_board(board, clone)
+            backend.add_item(board, clone)

@@ -15,8 +15,7 @@ from . import backend
 from .backend import (
     B_CU,
     Vector,
-    duplicate_footprint,  # noqa: F401, used by key_placer
-    duplicate_track,  # noqa: F401, used by key_placer
+    duplicate_track,  # noqa: F401, with other functions on items
     get_clearance,
     get_orientation,
     rotate,

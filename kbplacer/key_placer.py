@@ -5,9 +5,7 @@
 from __future__ import annotations
 
 import copy
-import itertools
 import logging
-import os
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -23,16 +21,18 @@ from typing import (
     Set,
     Tuple,
     Union,
-    cast,
 )
 
-import pcbnew
-
+from . import backend
+from .backend import Vector, duplicate_footprint, duplicate_track
 from .board_modifier import (
+    Board,
     BoardModifier,
+    Footprint,
+    Item,
+    Pad,
+    Track,
     calculate_distance_matrix,
-    duplicate_footprint,
-    duplicate_track,
     get_closest_pads_on_same_net,
     get_common_nets,
     get_distance,
@@ -58,7 +58,6 @@ from .connection_preset import (
     preset_items_to_tracks,
 )
 from .element_position import ElementInfo, ElementPosition, PositionOption
-from .kicad_version import KICAD_VERSION
 from .kle_serial import (
     Key,
     Keyboard,
@@ -70,6 +69,7 @@ from .kle_serial import (
 )
 from .plugin_error import PluginError
 from .preset_format import load_switch_preset
+from .units import from_mm, to_mm
 
 logger = logging.getLogger(__name__)
 ANNOTATION_GUIDE_URL = (
@@ -81,20 +81,20 @@ class KeyMatrix:
     SUPPORTED_ROW_NAMES = ["ROW{}", "R{}", "/ROW{}", "/R{}"]
     SUPPORTED_COLUMN_NAMES = ["COLUMN{}", "COL{}", "C{}", "/COLUMN{}", "/COL{}", "/C{}"]
 
-    def __init__(self, board: pcbnew.BOARD, key_format: str, diode_format: str) -> None:
+    def __init__(self, board: Board, key_format: str, diode_format: str) -> None:
         self.key_format = key_format
         self.diode_format = diode_format
 
         self._row_format = ""
         self._column_format = ""
 
-        self._switches: Dict[str, pcbnew.FOOTPRINT] = {}
+        self._switches: Dict[str, Footprint] = {}
         self._switches_references_by_net: Dict[FrozenSet[str], List[str]] = defaultdict(
             list
         )
-        self._diodes_by_switch: Dict[str, List[pcbnew.FOOTPRINT]] = defaultdict(list)
+        self._diodes_by_switch: Dict[str, List[Footprint]] = defaultdict(list)
 
-        diodes: List[pcbnew.FOOTPRINT] = []
+        diodes: List[Footprint] = []
 
         switches_nets: Dict[str, Set[str]] = defaultdict(set)
         all_switches_nets: Set[str] = set()
@@ -104,11 +104,12 @@ class KeyMatrix:
         self.key_pattern = re.compile(key_format.format("(.*)"))
         self.diode_pattern = re.compile(diode_format.format("(.*)"))
 
-        def _get_nets(f: pcbnew.FOOTPRINT) -> List[str]:
-            return [p.GetNetname() for p in f.Pads() if p.GetNetname() != ""]
+        def _get_nets(f: Footprint) -> List[str]:
+            names = [backend.get_net_name(p) for p in backend.get_pads(f)]
+            return [n for n in names if n != ""]
 
-        for f in board.GetFootprints():
-            reference = f.GetReference()
+        for f in backend.get_footprints(board):
+            reference = backend.get_reference(f)
             if re.match(self.key_pattern, reference):
                 self._switches[reference] = f
                 nets = _get_nets(f)
@@ -125,10 +126,10 @@ class KeyMatrix:
 
         # each switch can have 0 or more diodes
         for f in diodes:
-            reference = f.GetReference()
+            reference = backend.get_reference(f)
             for switch_reference, key in self._switches.items():
                 diodes_nets = diodes_nets_by_reference[reference]
-                switch_nets = [p.GetNetname() for p in key.Pads()]
+                switch_nets = [backend.get_net_name(p) for p in backend.get_pads(key)]
                 if common_nets := list(diodes_nets.intersection(switch_nets)):
                     self._diodes_by_switch[switch_reference].append(f)
                     # remove common switch-diode net and add diode-unique net instead,
@@ -160,7 +161,8 @@ class KeyMatrix:
             self._switches_references_by_net = {}
         logger.debug(f"Switches by nets: {self._switches_references_by_net}")
         self._diodes_references_by_switch = {
-            k: [f.GetReference() for f in v] for k, v in self._diodes_by_switch.items()
+            k: [backend.get_reference(f) for f in v]
+            for k, v in self._diodes_by_switch.items()
         }
         logger.debug(f"Diodes by switch: {self._diodes_references_by_switch}")
 
@@ -170,23 +172,23 @@ class KeyMatrix:
     def number_of_switches(self) -> int:
         return len(self._switches)
 
-    def switch_by_reference(self, reference: str) -> pcbnew.FOOTPRINT:
+    def switch_by_reference(self, reference: str) -> Footprint:
         return self._switches[reference]
 
-    def switch_by_format_value(self, value: Any) -> pcbnew.FOOTPRINT:
+    def switch_by_format_value(self, value: Any) -> Footprint:
         return self._switches[self.key_format.format(value)]
 
-    def switches_by_reference(self) -> Iterable[Tuple[str, pcbnew.FOOTPRINT]]:
+    def switches_by_reference(self) -> Iterable[Tuple[str, Footprint]]:
         return self._switches.items()
 
-    def switches_by_reference_ordered(self) -> Iterable[Tuple[str, pcbnew.FOOTPRINT]]:
+    def switches_by_reference_ordered(self) -> Iterable[Tuple[str, Footprint]]:
         def _tryint(s: str) -> Union[str, int]:
             try:
                 return int(s)
             except ValueError:
                 return s
 
-        def _alphanum_keys(item: Tuple[str, pcbnew.FOOTPRINT]) -> List[Union[str, int]]:
+        def _alphanum_keys(item: Tuple[str, Footprint]) -> List[Union[str, int]]:
             return [_tryint(c) for c in re.split("([0-9]+)", item[0])]
 
         return sorted(self._switches.items(), key=_alphanum_keys)
@@ -252,7 +254,7 @@ class KeyMatrix:
                 result.extend(switches)
         return result
 
-    def diodes_by_switch_reference(self, reference: str) -> List[pcbnew.FOOTPRINT]:
+    def diodes_by_switch_reference(self, reference: str) -> List[Footprint]:
         return self._diodes_by_switch[reference]
 
     def any_switch_with_multiple_diodes(self) -> bool:
@@ -295,7 +297,7 @@ class KeyboardSwitchIterator:
     def __iter__(self):
         return self
 
-    def __get_footprint(self, key: Key) -> pcbnew.FOOTPRINT:
+    def __get_footprint(self, key: Key) -> Footprint:
         if self.explicit_annotations:
             label = key.labels[self.EXPLICIT_ANNOTATION_LABEL]
             try:
@@ -344,7 +346,7 @@ class MatrixAnnotatedKeyboardSwitchIterator:
     def __iter__(self):
         return self
 
-    def __get_footprint(self, key: Key) -> Optional[pcbnew.FOOTPRINT]:
+    def __get_footprint(self, key: Key) -> Optional[Footprint]:
         matrix_coordinates = MatrixAnnotatedKeyboard.get_matrix_position(key)
         layout_option = self._seen[matrix_coordinates]
 
@@ -451,13 +453,13 @@ def get_key_iterator(
     return iter(_iter)
 
 
-PadGroup = List[Tuple[str, pcbnew.PAD]]
+PadGroup = List[Tuple[str, Pad]]
 
 
 def _group_connected_pads(
-    switch: pcbnew.FOOTPRINT,
-    diodes: List[pcbnew.FOOTPRINT],
-    tracks: List[pcbnew.PCB_TRACK],
+    switch: Footprint,
+    diodes: List[Footprint],
+    tracks: List[Track],
 ) -> List[PadGroup]:
     """Groups pads of `switch` and `diodes` connected with each other by `tracks`.
     Tracks are connected when their endpoints match exactly (as template
@@ -478,27 +480,33 @@ def _group_connected_pads(
         parent[_find(a)] = _find(b)
 
     # track endpoints keyed by (x, y, layer)
-    anchors: Dict[Tuple[int, int, int], pcbnew.VECTOR2I] = {}
+    anchors: Dict[Tuple[int, int, int], Vector] = {}
     for t in tracks:
-        if t.Type() == pcbnew.PCB_VIA_T:
-            position = t.GetPosition()
+        if backend.is_via(t):
+            position = backend.get_position(t)
             keys = [
-                (position.x, position.y, layer) for layer in (pcbnew.F_Cu, pcbnew.B_Cu)
+                (position.x, position.y, layer)
+                for layer in (backend.F_CU, backend.B_CU)
             ]
             for key in keys:
                 anchors[key] = position
         else:
-            start, end = t.GetStart(), t.GetEnd()
-            keys = [(start.x, start.y, t.GetLayer()), (end.x, end.y, t.GetLayer())]
+            start, end = backend.get_start(t), backend.get_end(t)
+            layer = backend.get_layer(t)
+            keys = [(start.x, start.y, layer), (end.x, end.y, layer)]
             anchors[keys[0]] = start
             anchors[keys[1]] = end
         _union(keys[0], keys[1])
 
-    pads = [(f.GetReference(), p) for f in [switch, *diodes] for p in f.Pads()]
+    pads = [
+        (backend.get_reference(f), p)
+        for f in [switch, *diodes]
+        for p in backend.get_pads(f)
+    ]
     for i, (_, pad) in enumerate(pads):
         _find(i)
         for key, point in anchors.items():
-            if pad.IsOnLayer(key[2]) and pad.HitTest(point):
+            if backend.is_on_layer(pad, key[2]) and backend.is_inside_pad(pad, point):
                 _union(i, key)
 
     groups: Dict[Hashable, PadGroup] = defaultdict(list)
@@ -510,15 +518,15 @@ def _group_connected_pads(
 def _group_connects(
     group: PadGroup, switch_reference: str, diode_reference: str, nets: Set[int]
 ) -> bool:
-    switch_nets = {p.GetNetCode() for r, p in group if r == switch_reference}
-    diode_nets = {p.GetNetCode() for r, p in group if r == diode_reference}
+    switch_nets = {backend.get_net_code(p) for r, p in group if r == switch_reference}
+    diode_nets = {backend.get_net_code(p) for r, p in group if r == diode_reference}
     return bool(nets & switch_nets & diode_nets)
 
 
 class KeyPlacer(BoardModifier):
     def __init__(
         self,
-        board: pcbnew.BOARD,
+        board: Board,
     ) -> None:
         super().__init__(board)
         self._stab_rotation_by_switch: dict = {}
@@ -526,10 +534,10 @@ class KeyPlacer(BoardModifier):
 
     def apply_switch_connection_template(
         self,
-        switch: pcbnew.FOOTPRINT,
+        switch: Footprint,
         angle: float,
-        template_connection: List[pcbnew.PCB_TRACK],
-    ) -> List[pcbnew.PCB_TRACK]:
+        template_connection: List[Track],
+    ) -> List[Track]:
         """
         :param switch: Switch footprint to be routed.
         :param angle: Rotation angle (in degrees) of switch footprint
@@ -547,15 +555,8 @@ class KeyPlacer(BoardModifier):
         placed = []
         rejects = []
         for item in template_connection:
-            # item is either PCB_TRACK or PCB_VIA, since via extends track
-            # we should be safe with `Cast_to_PCB_TRACK` (not doing any via
-            # specific operations here)
-            track = pcbnew.Cast_to_PCB_TRACK(item)
-            new_track = duplicate_track(track)
-            if KICAD_VERSION < (7, 0, 0):
-                new_track.Move(pcbnew.wxPoint(switch_position.x, switch_position.y))
-            else:
-                new_track.Move(switch_position)
+            new_track = duplicate_track(item)
+            backend.move(new_track, switch_position)
             if angle != 0:
                 rotate(new_track, switch_position, angle)
             result = self.add_track_to_board(new_track)
@@ -578,8 +579,8 @@ class KeyPlacer(BoardModifier):
 
     def route_switch_with_diode(
         self,
-        switch: pcbnew.FOOTPRINT,
-        diodes: List[pcbnew.FOOTPRINT],
+        switch: Footprint,
+        diodes: List[Footprint],
     ) -> None:
         """Performs routing between switch and diode elements.
         It uses two closest (to each other) pads of the same net.
@@ -588,7 +589,9 @@ class KeyPlacer(BoardModifier):
         :param diodes: Diodes footprints to be routed.
         """
         for diode in diodes:
-            logger.info(f"Routing {switch.GetReference()} with {diode.GetReference()}")
+            switch_reference = backend.get_reference(switch)
+            diode_reference = backend.get_reference(diode)
+            logger.info(f"Routing {switch_reference} with {diode_reference}")
             if result := get_closest_pads_on_same_net(switch, diode):
                 logger.info("Using internal autorouter method")
                 switch_pad, diode_pad = result
@@ -597,7 +600,7 @@ class KeyPlacer(BoardModifier):
                 logger.error("Could not find pads with the same net, routing skipped")
 
     def get_current_relative_element_position(
-        self, element1: pcbnew.FOOTPRINT, element2: pcbnew.FOOTPRINT
+        self, element1: Footprint, element2: Footprint
     ) -> ElementPosition:
         """Returns position of element2 in relation to element1
         in element1 coordinate system (i.e centered in element1 center
@@ -611,8 +614,8 @@ class KeyPlacer(BoardModifier):
             pos1 = position_in_rotated_coordinates(pos1, -rot1)
             pos2 = position_in_rotated_coordinates(pos2, -rot1)
 
-        x = cast(float, pcbnew.ToMM(pos2.x - pos1.x))
-        y = cast(float, pcbnew.ToMM(pos2.y - pos1.y))
+        x = to_mm(pos2.x - pos1.x)
+        y = to_mm(pos2.y - pos1.y)
 
         return ElementPosition(
             x,
@@ -628,31 +631,23 @@ class KeyPlacer(BoardModifier):
         while any_removed:
             any_removed = False
             connectivity = self.get_connectivity()
-            for track in self.board.GetTracks():
+            for track in backend.get_tracks(self.board):
                 if connectivity.is_dangling(track):
-                    logger.info(f"Removing {track.m_Uuid.AsString()}")
-                    self.board.RemoveNative(track)
+                    logger.info(f"Removing {backend.get_id(track)}")
+                    backend.remove_item(self.board, track)
                     any_removed = True
 
     def save_connection_template(
         self,
-        switch: pcbnew.FOOTPRINT,
-        diodes: List[pcbnew.FOOTPRINT],
-        connections: List[pcbnew.PCB_TRACK],
+        switch: Footprint,
+        diodes: List[Footprint],
+        connections: List[Track],
         destination_path: str,
     ) -> None:
         logger.info(f"Saving template to {destination_path}")
-        # can't use `CreateEmptyBoard` when running inside KiCad.
-        # We want new board file but without new project file,
-        # looks like this is not possible with pcbnew API.
-        # So create board with project
-        board = pcbnew.NewBoard(destination_path)
-        # and delete project file
-        os.remove(Path(destination_path).with_suffix(".kicad_pro"))
-
         switch_copy = duplicate_footprint(switch)
         reset_rotation(switch_copy)
-        set_position(switch_copy, pcbnew.VECTOR2I(0, 0))
+        set_position(switch_copy, Vector(0, 0))
 
         origin = get_position(switch)
         diode_copies = []
@@ -666,42 +661,13 @@ class KeyPlacer(BoardModifier):
             )
             diode_copies.append(diode_copy)
 
-        for p in itertools.chain(
-            switch_copy.Pads(),
-            itertools.chain.from_iterable((d.Pads() for d in diode_copies)),
-        ):
-            if p.GetNetCode() != 0:
-                logger.info(
-                    f"Adding net {p.GetNetname()} with netcode {p.GetNetCode()}"
-                )
-                # adding nets to new board will get them new autoassigned netcodes
-                # (the one set at `NETINFO_ITEM` constructor will be discarded)
-                net = pcbnew.NETINFO_ITEM(board, p.GetNetname(), -1)
-                board.Add(net)
-
-        nets = board.GetNetsByName()
-        # synchronize net codes
-        for p in itertools.chain(
-            switch_copy.Pads(),
-            itertools.chain.from_iterable((d.Pads() for d in diode_copies)),
-        ):
-            if p.GetNetCode() != 0:
-                before = p.GetNetCode()
-                p.SetNet(nets[p.GetNetname()])
-                logger.info(
-                    f"Updating pad '{p.GetParentAsString()}:{p.GetPadName()}' "
-                    f"net {p.GetNetname()} netcode: {before} -> {p.GetNetCode()}"
-                )
-
-        board.Add(switch_copy)
-        for d in diode_copies:
-            board.Add(d)
-
-        for item in connections:
-            # using `Duplicate` here to not alter net assignments of original tracks
-            # (which needs to be empty in order to work as template)
-            board.Add(duplicate_track(item))
-        pcbnew.SaveBoard(destination_path, board, aSkipSettings=True)
+        backend.save_template(
+            destination_path,
+            [switch_copy, *diode_copies],
+            # using `duplicate_track` here to not alter net assignments of original
+            # tracks (which needs to be empty in order to work as template)
+            [duplicate_track(item) for item in connections],
+        )
 
     def get_connection_template(
         self,
@@ -709,10 +675,10 @@ class KeyPlacer(BoardModifier):
         diode_format: str,
         destination_path: str,
         route: bool,
-    ) -> List[pcbnew.PCB_TRACK]:
+    ) -> List[Track]:
         """Returns list of tracks (including vias) connecting first element
         with reference `key_info.annotation_format` to itself or any other element
-        and optionally save it to new `pcbnew` template file.
+        and optionally save it to new board file.
         The coordinates of returned elements are normalized to center of `key_info.annotation_format`
         element. If `key_info.annotation_format` element is rotated, resulting coordinates are rotated
         back so the template is always in natural (0) orientation.
@@ -724,46 +690,38 @@ class KeyPlacer(BoardModifier):
 
         logger.info(
             "Looking for connection template between "
-            f"{switch.GetReference()} and other elements"
+            f"{backend.get_reference(switch)} and other elements"
         )
         result = []
         origin = get_position(switch)
 
         connectivity = self.get_connectivity()
-        _tracks: Dict[str, pcbnew.PCB_TRACE_T] = {}
+        _tracks: Dict[str, Track] = {}
 
-        def _get_connected_tracks(item: pcbnew.BOARD_CONNECTED_ITEM) -> None:
+        def _get_connected_tracks(item: Item) -> None:
             for t in connectivity.connected_tracks(item):
-                uid = t.m_Uuid.AsString()
+                uid = backend.get_id(t)
                 if uid not in _tracks:
                     _tracks[uid] = t
                     _get_connected_tracks(t)
 
-        for p in switch.Pads():
+        for p in backend.get_pads(switch):
             _get_connected_tracks(p)
 
         for item in _tracks.values():
             item_copy = duplicate_track(item)
-            item_copy.SetNetCode(0)
+            backend.set_net_code(item_copy, 0)
             if angle := get_orientation(switch):
                 rotate(item_copy, origin, angle)
-            if KICAD_VERSION < (7, 0, 0):
-                item_copy.Move(pcbnew.wxPoint(-origin.x, -origin.y))
-            else:
-                item_copy.Move(pcbnew.VECTOR2I(-origin.x, -origin.y))
+            backend.move(item_copy, Vector(-origin.x, -origin.y))
 
             if route:
-                self.board.RemoveNative(item)
+                backend.remove_item(self.board, item)
             result.append(item_copy)
 
-        def _format_item(item: pcbnew.PCB_TRACK) -> str:
-            if KICAD_VERSION >= (7, 0, 0):
-                name = item.GetFriendlyName()
-            else:
-                name = "Via" if item.Type() == pcbnew.PCB_VIA_T else "Track"
-            start = item.GetStart()
-            end = item.GetEnd()
-            return f"{name} [{start} {end}]"
+        def _format_item(item: Track) -> str:
+            name = "Via" if backend.is_via(item) else "Track"
+            return f"{name} [{backend.get_start(item)} {backend.get_end(item)}]"
 
         items_str = ", ".join([_format_item(i) for i in result])
         logger.info(f"Got connection template: {items_str}")
@@ -772,8 +730,9 @@ class KeyPlacer(BoardModifier):
             pattern = re.compile(diode_format.format("(\\d)+"))
             diodes = [
                 f
-                for f in self.board.GetFootprints()
-                if get_common_nets(f, switch) and re.match(pattern, f.GetReference())
+                for f in backend.get_footprints(self.board)
+                if get_common_nets(f, switch)
+                and re.match(pattern, backend.get_reference(f))
             ]
             self.save_connection_template(switch, diodes, result, destination_path)
 
@@ -800,7 +759,7 @@ class KeyPlacer(BoardModifier):
             self.get_current_relative_element_position(switch, diode)
             for diode in diodes
         ]
-        tracks = normalize_template_tracks(list(template.GetTracks()), switch)
+        tracks = normalize_template_tracks(backend.get_tracks(template), switch)
         return ConnectionPreset(positions, tracks, source_board=template)
 
     def load_json_preset(self, source_path: str) -> ConnectionPreset:
@@ -832,7 +791,7 @@ class KeyPlacer(BoardModifier):
         key_distance_x: int,
         key_distance_y: int,
         start_index: int,
-    ) -> pcbnew.VECTOR2I:
+    ) -> Vector:
         """Calculates value of offset vector to be applied to key coordinates
         in order to align first key center with defined x/y grid
         """
@@ -857,7 +816,7 @@ class KeyPlacer(BoardModifier):
         if first_key:
             offset_x = _offset(key_distance_x, first_key.x, first_key.width)
             offset_y = _offset(key_distance_y, first_key.y, first_key.height)
-        return pcbnew.VECTOR2I(offset_x, offset_y)
+        return Vector(offset_x, offset_y)
 
     def _resolve_key_distance(
         self,
@@ -892,8 +851,8 @@ class KeyPlacer(BoardModifier):
         # Determine final key_distance and update internal values
         final_key_distance = self._resolve_key_distance(keyboard, key_distance)
         logger.info(f"Using key 1U distance: {final_key_distance} mm")
-        key_distance_x = cast(int, pcbnew.FromMM(final_key_distance[0]))
-        key_distance_y = cast(int, pcbnew.FromMM(final_key_distance[1]))
+        key_distance_x = from_mm(final_key_distance[0])
+        key_distance_y = from_mm(final_key_distance[1])
         if layout_offset is not None:
             # Use the topmost/leftmost key (by KLE coordinates) as the reference,
             # consistent with other KLE tooling. This is independent of matrix
@@ -901,9 +860,9 @@ class KeyPlacer(BoardModifier):
             ref_key = min(keyboard.keys, key=lambda k: (k.y, k.x))
             ref_center_x = int(key_distance_x * (ref_key.x + ref_key.width / 2))
             ref_center_y = int(key_distance_y * (ref_key.y + ref_key.height / 2))
-            offset = pcbnew.VECTOR2I(
-                int(pcbnew.FromMM(layout_offset[0])) - ref_center_x,
-                int(pcbnew.FromMM(layout_offset[1])) - ref_center_y,
+            offset = Vector(
+                from_mm(layout_offset[0]) - ref_center_x,
+                from_mm(layout_offset[1]) - ref_center_y,
             )
         else:
             offset = self._calculate_reference_coordinate(
@@ -936,22 +895,22 @@ class KeyPlacer(BoardModifier):
                 set_rotation(switch_footprint, key_position.orientation)
 
             position = (
-                pcbnew.VECTOR2I(
+                Vector(
                     int(key_distance_x * (key.x + key.width / 2)),
                     int(key_distance_y * (key.y + key.height / 2)),
                 )
                 + offset
             )
             if encoder_adjustment and key.sm == "rot_ec11":
-                position = position + pcbnew.VECTOR2I_MM(
-                    encoder_adjustment[0], encoder_adjustment[1]
+                position = position + Vector(
+                    from_mm(encoder_adjustment[0]), from_mm(encoder_adjustment[1])
                 )
             set_position(switch_footprint, position)
 
             angle = key.rotation_angle
             if angle != 0:
                 rotation_reference = (
-                    pcbnew.VECTOR2I(
+                    Vector(
                         int(key_distance_x * key.rotation_x),
                         int(key_distance_y * key.rotation_y),
                     )
@@ -975,23 +934,23 @@ class KeyPlacer(BoardModifier):
             auto_stab_rotation = (
                 90 if (is_iso_enter(key) or key.height > key.width) else 0
             )
-            self._stab_rotation_by_switch[switch_footprint.GetReference()] = (
+            self._stab_rotation_by_switch[backend.get_reference(switch_footprint)] = (
                 key.stabRotation,
                 auto_stab_rotation,
             )
 
     def place_element(
         self,
-        footprint: pcbnew.FOOTPRINT,
+        footprint: Footprint,
         element_position: ElementPosition,
-        reference_position: pcbnew.VECTOR2I,
+        reference_position: Vector,
         reference_orientation: float,
     ) -> None:
         reset_rotation(footprint)
         set_side(footprint, element_position.side)
         set_rotation(footprint, element_position.orientation)
 
-        offset = pcbnew.VECTOR2I_MM(element_position.x, element_position.y)
+        offset = Vector(from_mm(element_position.x), from_mm(element_position.y))
         if reference_orientation != 0:
             offset = position_in_rotated_coordinates(offset, reference_orientation)
 
@@ -1010,7 +969,7 @@ class KeyPlacer(BoardModifier):
             # for example for via-annotated alternative keys or when using
             # SOT-23 package or similar, keep track of placed diodes to avoid
             # placing one diode twice.
-            placed_diodes: List[pcbnew.FOOTPRINT] = []
+            placed_diodes: List[Footprint] = []
             for (
                 reference,
                 switch_footprint,
@@ -1037,7 +996,7 @@ class KeyPlacer(BoardModifier):
             switch,
         ) in key_matrix.switches_by_reference_ordered():
             diodes = key_matrix.diodes_by_switch_reference(reference)
-            logger.info(f"Optimizing orientation of {switch.GetReference()} diodes")
+            logger.info(f"Optimizing orientation of {reference} diodes")
             for diode in diodes:
                 if pads := get_closest_pads_on_same_net(diode, switch):
                     distance1 = get_distance(*pads)
@@ -1051,7 +1010,7 @@ class KeyPlacer(BoardModifier):
                         rotate(diode, position, 180)
                     else:
                         logger.info(
-                            f"Rotated {diode.GetReference()} to minimize distance"
+                            f"Rotated {backend.get_reference(diode)} to minimize distance"
                         )
                 else:
                     logger.error(
@@ -1059,7 +1018,7 @@ class KeyPlacer(BoardModifier):
                         "diode optimization skipped"
                     )
 
-    def rotate_stabilizer(self, switch_reference: str, stabilizer: pcbnew.FOOTPRINT):
+    def rotate_stabilizer(self, switch_reference: str, stabilizer: Footprint):
         user_rotation, auto_rotation = self._stab_rotation_by_switch.get(
             switch_reference, (0, 0)
         )
@@ -1108,9 +1067,11 @@ class KeyPlacer(BoardModifier):
                     # Heuristic: a reference starting with "ST" (e.g. ST{},
                     # ST20_1) or a footprint name containing "stabilizer"
                     # (case-insensitive) identifies a stabilizer footprint.
-                    footprint_name = str(footprint.GetFPID().GetLibItemName())
+                    _, _, footprint_name = backend.get_library_id(footprint).partition(
+                        ":"
+                    )
                     is_stabilizer = (
-                        footprint.GetReference().startswith("ST")
+                        backend.get_reference(footprint).startswith("ST")
                         or "stabilizer" in footprint_name.lower()
                     )
                     if is_stabilizer:
@@ -1119,18 +1080,18 @@ class KeyPlacer(BoardModifier):
     def route_switches_with_diodes(
         self,
         key_matrix: KeyMatrix,
-        template_connection: List[pcbnew.PCB_TRACK],
-    ) -> Dict[str, List[pcbnew.PCB_TRACK]]:
+        template_connection: List[Track],
+    ) -> Dict[str, List[Track]]:
         """
         :return: Template elements placed for each switch reference
                  (empty when template is not used). These are board items,
                  they must not be accessed once removed from the board.
         """
-        placed_by_switch: Dict[str, List[pcbnew.PCB_TRACK]] = {}
+        placed_by_switch: Dict[str, List[Track]] = {}
         if template_connection:
             total = len(template_connection)
             for reference, switch_footprint in key_matrix.switches_by_reference():
-                angle = -1 * switch_footprint.GetOrientationDegrees()
+                angle = -1 * get_orientation(switch_footprint)
                 placed = self.apply_switch_connection_template(
                     switch_footprint, angle, template_connection
                 )
@@ -1161,7 +1122,7 @@ class KeyPlacer(BoardModifier):
         flipped = [
             reference
             for reference, switch in key_matrix.switches_by_reference()
-            if switch.IsFlipped()
+            if backend.is_flipped(switch)
         ]
         if flipped:
             msg = (
@@ -1214,7 +1175,7 @@ class KeyPlacer(BoardModifier):
     def check_template_connections(
         self,
         key_matrix: KeyMatrix,
-        placed_by_switch: Dict[str, List[pcbnew.PCB_TRACK]],
+        placed_by_switch: Dict[str, List[Track]],
     ) -> None:
         """Logs warning for each switch whose template tracks do not connect it
         with its diodes or which connect pads of different nets.
@@ -1232,7 +1193,7 @@ class KeyPlacer(BoardModifier):
             diodes = key_matrix.diodes_by_switch_reference(reference)
             groups = _group_connected_pads(switch, diodes, tracks)
             for diode in diodes:
-                diode_reference = diode.GetReference()
+                diode_reference = backend.get_reference(diode)
                 nets = {n for n in get_common_nets(switch, diode) if n != 0}
                 if nets and not any(
                     _group_connects(g, reference, diode_reference, nets) for g in groups
@@ -1240,7 +1201,9 @@ class KeyPlacer(BoardModifier):
                     unconnected.append(f"{reference}-{diode_reference}")
 
             for group in groups:
-                netnames = sorted({p.GetNetname() for _, p in group if p.GetNetCode()})
+                netnames = sorted(
+                    {backend.get_net_name(p) for _, p in group} - {""},
+                )
                 if len(netnames) > 1:
                     shorts.append(f"{reference} ({', '.join(netnames)})")
 
@@ -1264,18 +1227,16 @@ class KeyPlacer(BoardModifier):
         matrix_pads = {net: pads[net] for net in matrix_net_names}
         for net, pads in matrix_pads.items():
             logger.info(f"Routing {net} pads")
-            distances = calculate_distance_matrix(cast(List[pcbnew.BOARD_ITEM], pads))
+            distances = calculate_distance_matrix(pads)
             result = prim_mst(distances)
             for i, j in result:
                 p1 = pads[i]
                 p2 = pads[j]
-                if p1.GetParentAsString() != p2.GetParentAsString():
+                if backend.get_parent_id(p1) != backend.get_parent_id(p2):
                     self.route(p1, p2)
 
-    def load_template(self, template_path: str) -> pcbnew.BOARD:
-        if KICAD_VERSION >= (8, 0, 0):
-            return pcbnew.PCB_IO_MGR.Load(pcbnew.PCB_IO_MGR.KICAD_SEXP, template_path)  # type: ignore
-        return pcbnew.IO_MGR.Load(pcbnew.IO_MGR.KICAD_SEXP, template_path)  # type: ignore
+    def load_template(self, template_path: str) -> Board:
+        return backend.load_template(template_path)
 
     def _normalize_template_path(self, template_path: str) -> str:
         if not template_path:
@@ -1285,10 +1246,12 @@ class KeyPlacer(BoardModifier):
             # if passed filename without directory,
             # assume that this refers to file in the directory of
             # current board. This is mostly for CLI convenience
-            template_path = str(Path(self.board.GetFileName()).parent / template_path)
+            template_path = str(
+                Path(backend.get_board_path(self.board)).parent / template_path
+            )
         return template_path
 
-    def _get_relative_position_source(self, element: ElementInfo) -> pcbnew.BOARD:
+    def _get_relative_position_source(self, element: ElementInfo) -> Board:
         if element.position_option == PositionOption.PRESET:
             path = self._normalize_template_path(element.template_path)
             if is_json_preset(path):
@@ -1344,7 +1307,7 @@ class KeyPlacer(BoardModifier):
             )
             first_switch = template_matrix.first_switch_reference()
             switch = template_matrix.switch_by_reference(first_switch)
-            diodes = template_matrix.diodes_by_switch_reference(switch.GetReference())
+            diodes = template_matrix.diodes_by_switch_reference(first_switch)
             for diode in diodes:
                 temp_info = copy.copy(diode_info)
                 temp_info.position = self.get_current_relative_element_position(
@@ -1358,7 +1321,7 @@ class KeyPlacer(BoardModifier):
 
     def _get_template_connection(
         self, key_info: ElementInfo, diode_info: ElementInfo, route: bool
-    ) -> List[pcbnew.PCB_TRACK]:
+    ) -> List[Track]:
         if diode_info.position_option in [
             PositionOption.RELATIVE,
             PositionOption.UNCHANGED,
