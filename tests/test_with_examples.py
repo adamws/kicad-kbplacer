@@ -14,9 +14,9 @@ import textwrap
 from contextlib import contextmanager
 from pathlib import Path
 
-import pcbnew
 import pytest
 
+from .board_api import Layer, TrackKind, load_board, point_mm
 from .board_snapshot import (
     compare_snapshots,
     save_snapshot,
@@ -24,16 +24,15 @@ from .board_snapshot import (
 )
 from .conftest import (
     KICAD_VERSION,
-    add_track,
     assert_no_kicad_assertion_errors,
+    communicate,
     filter_kiacd10_errs,
     generate_drc,
     generate_render,
     get_footprints_dir,
-    pointMM,
     prepare_project_file,
-    rotate,
     write_fp_lib_table,
+    xfail_if_not_migrated,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,7 +42,7 @@ PROJECT_NAME = "keyboard"
 REFERENCES_DIR = Path(__file__).parent / "data/examples-references"
 # KiCad 8, 9 and 10 produce identical boards. On KiCad 6/7 the board outline offsetting
 # differs, so the outline is not compared there
-SNAPSHOT_IGNORED = ("outline",) if KICAD_VERSION < (8, 0, 0) else ()
+SNAPSHOT_IGNORED = ("outline",) if KICAD_VERSION and KICAD_VERSION < (8, 0, 0) else ()
 
 
 @pytest.fixture
@@ -95,7 +94,7 @@ def kbplacer_process(
             stderr=subprocess.PIPE,
             text=True,
         )
-        _, stderr = p.communicate()
+        _, stderr = communicate(p)
         if p.returncode != 0:
             msg = "Switch placement failed"
             if stderr:
@@ -136,7 +135,7 @@ def kbplacer_gui_process(
             stdin=subprocess.PIPE,
             text=True,
         )
-        _, stderr = p.communicate()
+        _, stderr = communicate(p)
         if p.returncode != 0:
             msg = "Switch placement failed"
             if stderr:
@@ -402,13 +401,13 @@ def test_with_examples_offset_diode_references(
     layout_file = "kle-annotated.json"
     with example_isolation(example, layout_file, "Tracks", "DefaultDiode") as e:
         layout_path, pcb_path = e
-        board = pcbnew.LoadBoard(pcb_path)
+        board = load_board(pcb_path)
         # diode references no longer must match 1-to-1 with key annotations
         # the diode-switch associated is inferred from netlists
-        for i, f in enumerate(board.GetFootprints()):
-            if f.GetReference().startswith("D"):
-                f.SetReference(f"D{10 + i}")
-        pcbnew.SaveBoard(pcb_path, board)
+        for i, f in enumerate(board.footprints):
+            if f.reference.startswith("D"):
+                f.reference = f"D{10 + i}"
+        board.save(pcb_path)
 
         kbplacer_process(True, None, layout_path, pcb_path)
 
@@ -420,22 +419,21 @@ def test_with_examples_annotated_layout_shuffled_references(
     layout_file = "kle-annotated.json"
     with example_isolation(example, layout_file, "Tracks", "DefaultDiode") as e:
         layout_path, pcb_path = e
-        board = pcbnew.LoadBoard(pcb_path)
+        board = load_board(pcb_path)
 
         # switches references no longer must match kle order if kle
         # file has row,column annotation labels
         def _swap_references(ref1, ref2) -> None:
-            f1 = board.FindFootprintByReference(ref1)
-            f2 = board.FindFootprintByReference(ref2)
-            f1.SetReference("temp")
-            f2.SetReference(ref1)
-            f1.SetReference(ref2)
+            f1 = board.footprint(ref1)
+            f2 = board.footprint(ref2)
+            f1.reference = ref2
+            f2.reference = ref1
 
         _swap_references("SW1", "SW5")
         _swap_references("SW2", "SW3")
         # remember to modify stabilizer reference number which must match key
-        board.FindFootprintByReference("ST3").SetReference("ST2")
-        pcbnew.SaveBoard(pcb_path, board)
+        board.footprint("ST3").reference = "ST2"
+        board.save(pcb_path)
 
         kbplacer_process(True, None, layout_path, pcb_path)
 
@@ -592,16 +590,16 @@ def test_routing_with_template_without_diode_placement(
         )
 
         # add expected tracks template
-        board = pcbnew.LoadBoard(pcb_path)
-        for track in board.GetTracks():
-            board.RemoveNative(track)
-        assert len(board.GetTracks()) == 0
+        board = load_board(pcb_path)
+        for track in board.tracks:
+            board.remove(track)
+        assert len(board.tracks) == 0
 
-        add_track(board, pointMM(32.903, 41.503), pointMM(39.718, 41.503), pcbnew.B_Cu)
-        add_track(board, pointMM(39.718, 41.503), pointMM(40.64, 40.581), pcbnew.B_Cu)
-        add_track(board, pointMM(40.64, 40.581), pointMM(40.64, 33.02), pcbnew.B_Cu)
+        points = [(32.903, 41.503), (39.718, 41.503), (40.64, 40.581), (40.64, 33.02)]
+        for start, end in zip(points, points[1:]):
+            board.add_track(point_mm(*start), point_mm(*end), Layer.B_CU)
 
-        board.Save(pcb_path)
+        board.save(pcb_path)
 
         # run with routing, without layout and without diode placement,
         # template should be applied
@@ -639,17 +637,14 @@ def test_placing_and_routing_when_reference_pair_rotated(
         layout_path, pcb_path = e
         saved_template_path = Path(pcb_path).parent / "template.kicad_pcb"
 
-        board = pcbnew.LoadBoard(pcb_path)
-        switch = board.FindFootprintByReference("SW1")
-        diode = board.FindFootprintByReference("D1")
-        rotation_center = switch.GetPosition()
+        board = load_board(pcb_path)
+        switch = board.footprint("SW1")
+        rotation_center = switch.position
 
-        for footprint in [switch, diode]:
-            rotate(footprint, rotation_center, angle)
-        for track in board.GetTracks():
-            rotate(track, rotation_center, angle)
+        for item in [switch, board.footprint("D1"), *board.tracks]:
+            item.rotate(rotation_center, angle)
 
-        board.Save(pcb_path)
+        board.save(pcb_path)
 
         kbplacer_process(
             True, f"D{{}} RELATIVE {saved_template_path}", layout_path, pcb_path
@@ -747,12 +742,12 @@ def test_with_examples_json_preset(
 
         # the pair comes from the preset, remove pre-routed tracks
         # (RELATIVE option removes them as well before replicating them):
-        board = pcbnew.LoadBoard(pcb_path)
-        segments = [t for t in board.GetTracks() if t.Type() == pcbnew.PCB_TRACE_T]
+        board = load_board(pcb_path)
+        segments = [t for t in board.tracks if t.kind == TrackKind.SEGMENT]
         assert len(segments) == 3
         for t in segments:
-            board.RemoveNative(t)
-        pcbnew.SaveBoard(pcb_path, board)
+            board.remove(t)
+        board.save(pcb_path)
 
         kbplacer_process(True, "D{} PRESET diode_template.json", layout_path, pcb_path)
 
@@ -851,5 +846,6 @@ def test_version(request, package_name, package_path) -> None:
     logger.info(f"Version: {p.stdout}")
     if request.config.getoption("--test-plugin-installation"):
         assert re.match(r"^0\.\d+(\.dev\d+)?(.*)?$", p.stdout)
+    xfail_if_not_migrated(p.stderr)
     p.stderr = filter_kiacd10_errs(p.stderr)
     assert p.stderr == ""

@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from __future__ import annotations
+
 import base64
 import ctypes
 import glob
@@ -16,6 +18,7 @@ import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from collections import Counter
 from html import escape
 from pathlib import Path
 from typing import Tuple, Union
@@ -27,15 +30,27 @@ from pyvirtualdisplay.smartdisplay import DisplayTimeoutError, SmartDisplay
 if sys.platform == "win32":
     from ctypes.wintypes import DWORD, HWND, RECT
 
-import pcbnew
 import svgpathtools
+
+from . import pcbnew_stub
+from .board_api import (
+    Board,
+    Footprint,
+    close_board_api,
+    select_board_api,
+)
+from .kicad_version import KICAD_VERSION
+
+try:
+    import pcbnew
+except ImportError:
+    # KiCad >= 11 has no SWIG bindings
+    pcbnew = None
+    pcbnew_stub.install()
 
 Numeric = Union[int, float]
 Box = Tuple[Numeric, Numeric, Numeric, Numeric]
 
-
-version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", pcbnew.Version())
-KICAD_VERSION = tuple(map(int, version_match.groups())) if version_match else ()
 logger = logging.getLogger(__name__)
 
 # The `skip` package (used by the schematic builder) is very chatty at DEBUG/INFO
@@ -47,7 +62,8 @@ def pytest_collection_modifyitems(items) -> None:
     try:
         is_nightly = pcbnew.IsNightlyVersion()
     except AttributeError:
-        is_nightly = False
+        # KiCad 6 has no `IsNightlyVersion`, nightly without `pcbnew` is X.99
+        is_nightly = pcbnew is None and KICAD_VERSION[1:2] == (99,)
 
     for i, item in enumerate(items):
         if item.get_closest_marker("run_first"):
@@ -62,7 +78,52 @@ def pytest_collection_modifyitems(items) -> None:
                 )
 
 
+def pytest_collection_finish() -> None:
+    if pcbnew is None:
+        pcbnew_stub.PcbnewStub.importing = False
+
+
+def pytest_terminal_summary(terminalreporter) -> None:
+    """Progress of the migration to the IPC API"""
+    reasons = [r.wasxfail for r in terminalreporter.stats.get("xfailed", [])]
+    prefix = f"{pcbnew_stub.REASON}: "
+    # symbols do not matter here, they are in results of tests
+    todo = Counter(
+        r[r.index(prefix) + len(prefix) :].partition(" (")[0]
+        for r in reasons
+        if prefix in r
+    )
+    if todo:
+        terminalreporter.section(f"tests waiting for migration: {todo.total()}")
+        for what, count in todo.most_common():
+            terminalreporter.line(f"{count:5} {what}")
+
+
+def xfail_if_not_migrated(stderr: str) -> None:
+    """For kbplacer started as a separate process"""
+    if pcbnew is None and "No module named 'pcbnew'" in stderr:
+        pcbnew_stub.not_migrated("kbplacer as a process")
+
+
+def communicate(process: subprocess.Popen, *args, **kwargs) -> Tuple[str, str]:
+    """`Popen.communicate` for processes of kbplacer"""
+    stdout, stderr = process.communicate(*args, **kwargs)
+    xfail_if_not_migrated(stderr or "")
+    return stdout, stderr
+
+
+def pytest_configure(config) -> None:
+    select_board_api(config.getoption("--board-api"))
+
+
 def pytest_addoption(parser) -> None:
+    parser.addoption(
+        "--board-api",
+        choices=["auto", "swig", "ipc"],
+        default="auto",
+        help="KiCad API used by tests to prepare and check boards (tests/board_api). "
+        "Default: ipc since KiCad 10 (on Windows and macOS since 11), swig before",
+    )
     parser.addoption(
         "--test-plugin-installation",
         action="store_true",
@@ -96,6 +157,11 @@ def pytest_addoption(parser) -> None:
         default=50,
         help="Number of rounds for performance benchmark tests (default: 50)",
     )
+
+
+def requires_pcbnew(reason: str):
+    """For tests which are about SWIG `pcbnew` itself and end with it"""
+    return pytest.mark.skipif(pcbnew is None, reason=f"needs SWIG pcbnew: {reason}")
 
 
 def get_kicad_major() -> int:
@@ -141,14 +207,38 @@ def prepare_ci_machine() -> None:
         user32.keybd_event(VK_ESCAPE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
 
 
+def get_kicad_config_dir() -> Path:
+    """User settings directory, as KiCad's `SETTINGS_MANAGER.GetUserSettingsPath`"""
+    if pcbnew:
+        return Path(pcbnew.SETTINGS_MANAGER.GetUserSettingsPath())
+    major, minor = KICAD_VERSION[:2]
+    version = f"{major}.{minor}" if minor == 99 else f"{major}.0"
+    if "KICAD_CONFIG_HOME" in os.environ:
+        return Path(os.environ["KICAD_CONFIG_HOME"]) / version
+    if sys.platform == "win32":
+        base = Path(os.environ["APPDATA"])
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Preferences"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "kicad" / version
+
+
 @pytest.fixture(autouse=True, scope="session")
 def prepare_kicad_config() -> None:
+    if not KICAD_VERSION:
+        return
     test_dir = Path(__file__).parent
-    config_path = pcbnew.SETTINGS_MANAGER.GetUserSettingsPath()
-    colors_path = f"{config_path}/colors"
+    colors_path = get_kicad_config_dir() / "colors"
     os.makedirs(colors_path, exist_ok=True)
     if not os.path.exists(f"{colors_path}/user.json"):
         shutil.copy(f"{test_dir}/colors/user.json", colors_path)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def board_api():
+    yield
+    close_board_api()
 
 
 @pytest.fixture(autouse=True, scope="function")
@@ -209,37 +299,57 @@ def remove_tags(root, name) -> None:
         root.remove(elem)
 
 
+# file name suffix of each rendered layer -> layer name accepted by `kicad-cli`
+RENDER_LAYERS = {
+    "B_Cu": "B.Cu",
+    "F_Cu": "F.Cu",
+    "B_Silkscreen": "B.SilkS",
+    "F_Silkscreen": "F.SilkS",
+    # on Kicad6 always printed in black, see: https://gitlab.com/kicad/code/kicad/-/issues/10293:
+    "B_Mask": "B.Mask",
+    "F_Mask": "F.Mask",
+}
+
+
+def _render_layer_names() -> list:
+    """Rendered layers in KiCad layer id order, which is the stacking order of the
+    merged report image (ids were renumbered in KiCad 9)"""
+    if KICAD_VERSION >= (9, 0, 0):
+        order = ["F_Cu", "F_Mask", "B_Cu", "B_Mask", "F_Silkscreen", "B_Silkscreen"]
+    else:
+        order = ["F_Cu", "B_Cu", "B_Silkscreen", "F_Silkscreen", "B_Mask", "F_Mask"]
+    return order
+
+
+def _plot_with_kicad_cli(pcb_path: Path, destination_dir: Path) -> None:
+    """For KiCad without `pcbnew`. Same drawing as `_plot_with_plot_controller`,
+    but numbers have 4 decimals instead of 3"""
+    common = [
+        "--exclude-drawing-sheet",
+        "--drill-shape-opt",
+        "0",
+        "--theme",
+        "user",
+    ]
+    # one file per layer, named like the GUI plot: <board>-<Layer_Name>.svg
+    args = [
+        "--mode-multi",
+        "--layers",
+        ",".join(RENDER_LAYERS[name] for name in _render_layer_names()),
+        "--output",
+        f"{destination_dir}/",
+    ]
+    subprocess.run(
+        [kicad_cli(), "pcb", "export", "svg", *args, *common, str(pcb_path)],
+        check=True,
+        capture_output=True,
+    )
+
+
 # pcb plotting based on https://github.com/kitspace/kitspace-v2/tree/master/processor/src/tasks/processKicadPCB
 # and https://gitlab.com/kicad/code/kicad/-/blob/master/demos/python_scripts_examples/plot_board.py
-def generate_render(
-    request,
-    pcb_path: Union[str, os.PathLike],
-    *,
-    destination_dir: Union[str, os.PathLike] = "",
-) -> None:
-    pcb_path = Path(pcb_path)
-    pcb_name = pcb_path.stem
+def _plot_with_plot_controller(pcb_path: Path, destination_dir: Path) -> None:
     board = pcbnew.LoadBoard(str(pcb_path))
-    if destination_dir == "":
-        destination_dir = pcb_path.parent
-
-    destination_dir = Path(destination_dir)
-    layers_dir = destination_dir / f"{pcb_name}-layers"
-    assert destination_dir.is_dir()
-    assert not layers_dir.is_dir()
-
-    os.mkdir(layers_dir)
-
-    plot_layers = [
-        "B_Cu",
-        "F_Cu",
-        "B_Silkscreen",
-        "F_Silkscreen",
-        "Edge_cuts",
-        # on Kicad6 always printed in black, see: https://gitlab.com/kicad/code/kicad/-/issues/10293:
-        "B_Mask",
-        "F_Mask",
-    ]
     plot_control = pcbnew.PLOT_CONTROLLER(board)
     plot_options = plot_control.GetPlotOptions()
     plot_options.SetOutputDirectory(destination_dir)
@@ -263,16 +373,15 @@ def generate_render(
         plot_options.SetDrillMarksType(pcbnew.PCB_PLOT_PARAMS.NO_DRILL_SHAPE)
         plot_options.SetSvgPrecision(aPrecision=1, aUseInch=False)
 
-    plot_plan = []
-    start = pcbnew.PCBNEW_LAYER_ID_START
-    end = pcbnew.PCBNEW_LAYER_ID_START + pcbnew.PCB_LAYER_ID_COUNT
-    for i in range(start, end):
-        name = pcbnew.LayerName(i).replace(".", "_")
-        if name in plot_layers:
-            plot_plan.append((name, i))
-
-    for layer_name, layer_id in plot_plan:
-        plot_control.SetLayer(layer_id)
+    layer_ids = {
+        pcbnew.LayerName(i).replace(".", "_"): i
+        for i in range(
+            pcbnew.PCBNEW_LAYER_ID_START,
+            pcbnew.PCBNEW_LAYER_ID_START + pcbnew.PCB_LAYER_ID_COUNT,
+        )
+    }
+    for layer_name in _render_layer_names():
+        plot_control.SetLayer(layer_ids[layer_name])
         if KICAD_VERSION >= (7, 0, 0):
             plot_control.OpenPlotfile(layer_name, pcbnew.PLOT_FORMAT_SVG)
         else:
@@ -283,6 +392,33 @@ def generate_render(
         plot_control.PlotLayer()
         plot_control.ClosePlot()
 
+
+def generate_render(
+    request,
+    pcb_path: Union[str, os.PathLike],
+    *,
+    destination_dir: Union[str, os.PathLike] = "",
+) -> None:
+    pcb_path = Path(pcb_path)
+    pcb_name = pcb_path.stem
+    if destination_dir == "":
+        destination_dir = pcb_path.parent
+
+    destination_dir = Path(destination_dir)
+    layers_dir = destination_dir / f"{pcb_name}-layers"
+    assert destination_dir.is_dir()
+    assert not layers_dir.is_dir()
+
+    os.mkdir(layers_dir)
+
+    # starting `kicad-cli` takes longer than most of the tests which draw something
+    if pcbnew is None:
+        _plot_with_kicad_cli(pcb_path, destination_dir)
+    else:
+        _plot_with_plot_controller(pcb_path, destination_dir)
+
+    plot_plan = [(name, None) for name in _render_layer_names()]
+    for layer_name, _ in plot_plan:
         filepath = os.path.join(destination_dir, f"{pcb_name}-{layer_name}.svg")
         tree = ET.parse(filepath)
         root = tree.getroot()
@@ -318,9 +454,9 @@ def generate_render(
     new_tree.write(f"{destination_dir}/report/{pcb_name}.svg")
 
 
-def save_and_render(board: pcbnew.BOARD, tmpdir, request) -> None:
+def save_and_render(board: Board, tmpdir, request) -> None:
     pcb_path = f"{tmpdir}/test.kicad_pcb"
-    board.Save(pcb_path)
+    board.save(pcb_path)
     generate_render(request, pcb_path)
 
 
@@ -460,9 +596,8 @@ def generate_schematic_image(tmpdir, schematic_path: Union[str, os.PathLike]) ->
 def prepare_project_file(request, board_path: Union[str, os.PathLike]) -> None:
     test_dir = Path(request.module.__file__).parent
     major = get_kicad_major()
-    if major == 9 or major == 10:
-        # reuse previous project files for kicad 9 and 10
-        major = 8
+    # reuse previous project files for KiCad 9 and newer
+    major = min(major, 8)
     templates_dir = test_dir / f"data/kicad-defaults/kicad{major}"
 
     destination = Path(board_path).parent
@@ -485,89 +620,30 @@ def add_url_to_report(tmpdir, url: str) -> None:
         f.write(url)
 
 
-def pointMM(x, y) -> pcbnew.VECTOR2I:
-    return pcbnew.VECTOR2I_MM(x, y)
-
-
-def equal_ignore_order(a, b):
-    unmatched = list(b)
-    for element in a:
-        try:
-            unmatched.remove(element)
-        except ValueError:
-            return False
-    return not unmatched
-
-
-def _add_footprint(board, request, footprint, annotation) -> pcbnew.FOOTPRINT:
-    library = get_footprints_dir(request)
-    f = pcbnew.FootprintLoad(str(library), footprint)
-    f.SetReference(annotation)
-    board.Add(f)
-    return f
+def _add_footprint(board: Board, request, footprint, annotation) -> Footprint:
+    return board.add_footprint(get_footprints_dir(request), footprint, annotation)
 
 
 def add_switch_footprint(
-    board, request, ref_count, footprint: str = "SW_Cherry_MX_PCB_1.00u"
-) -> pcbnew.FOOTPRINT:
+    board: Board, request, ref_count, footprint: str = "SW_Cherry_MX_PCB_1.00u"
+) -> Footprint:
     return _add_footprint(board, request, footprint, f"SW{ref_count}")
 
 
-def add_diode_footprint(board, request, ref_count) -> pcbnew.FOOTPRINT:
+def add_diode_footprint(board: Board, request, ref_count) -> Footprint:
     return _add_footprint(board, request, "D_SOD-323", f"D{ref_count}")
 
 
-def add_led_footprint(board, request, ref_count) -> pcbnew.FOOTPRINT:
+def add_led_footprint(board: Board, request, ref_count) -> Footprint:
     # NOTE: should use different footprint but that is
     # not that important for testing
     return _add_footprint(board, request, "D_SOD-323", f"LED{ref_count}")
 
 
 def add_stabilizer_footprint(
-    board, request, ref_count, footprint: str = "Stabilizer_Cherry_MX_2.00u"
-) -> pcbnew.FOOTPRINT:
+    board: Board, request, ref_count, footprint: str = "Stabilizer_Cherry_MX_2.00u"
+) -> Footprint:
     return _add_footprint(board, request, footprint, f"ST{ref_count}")
-
-
-def get_track(board, start: pcbnew.VECTOR2I, end: pcbnew.VECTOR2I, layer):
-    track = pcbnew.PCB_TRACK(board)
-    track.SetWidth(pcbnew.FromMM(0.25))
-    track.SetLayer(layer)
-    if KICAD_VERSION < (7, 0, 0):
-        track.SetStart(pcbnew.wxPoint(start.x, start.y))
-        track.SetEnd(pcbnew.wxPoint(end.x, end.y))
-    else:
-        track.SetStart(start)
-        track.SetEnd(end)
-    return track
-
-
-def add_track(board, start: pcbnew.VECTOR2I, end: pcbnew.VECTOR2I, layer):
-    track = get_track(board, start, end, layer)
-    board.Add(track)
-    return track
-
-
-def rotate(
-    item: pcbnew.BOARD_ITEM,
-    rotation_reference: pcbnew.VECTOR2I,
-    angle: float,
-) -> None:
-    if KICAD_VERSION < (7, 0, 0):
-        item.Rotate(
-            pcbnew.wxPoint(rotation_reference.x, rotation_reference.y), angle * -10
-        )
-    else:
-        item.Rotate(
-            rotation_reference,
-            pcbnew.EDA_ANGLE(angle * -1, pcbnew.DEGREES_T),
-        )
-
-
-def update_netinfo(board: pcbnew.BOARD, net: pcbnew.NETINFO_ITEM) -> None:
-    if KICAD_VERSION < (8, 0, 0):
-        net_info = board.GetNetInfo()
-        net_info.AppendNet(net)
 
 
 def to_base64(path):

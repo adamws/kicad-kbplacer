@@ -8,12 +8,15 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pcbnew
 import pytest
 
 from kbplacer.kbplacer_plugin_action import KbplacerPluginAction
 
+from .conftest import pcbnew, requires_pcbnew
+
 logger = logging.getLogger(__name__)
+
+pytestmark = requires_pcbnew("action plugins")
 
 
 @pytest.fixture()

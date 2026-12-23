@@ -2,23 +2,25 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from __future__ import annotations
+
 import random
 from pathlib import Path
 from typing import List
 
-import pcbnew
 import pytest
 
 from kbplacer.connectivity import PAD, TRACK, VIA, Connectivity, Item
 from kbplacer.geometry import Capsule, circle
 from kbplacer.swig_geometry import connectivity_items
 
+from .conftest import pcbnew
 from .test_geometry import (
     MM,
     _random_footprints,
     _random_track,
     _vector,
-    requires_python_geometry,
+    requires_both_geometries,
 )
 
 F_CU, B_CU = 0, 2
@@ -226,7 +228,7 @@ EXAMPLES = sorted(
 )
 
 
-@requires_python_geometry
+@requires_both_geometries
 @pytest.mark.parametrize(
     "path", EXAMPLES, ids=[f"{p.parent.name}/{p.stem}" for p in EXAMPLES]
 )
@@ -235,7 +237,7 @@ def test_connectivity_matches_kicad_on_examples(path) -> None:
     assert _differences(board) == []
 
 
-@requires_python_geometry
+@requires_both_geometries
 @pytest.mark.parametrize("seed", range(8))
 def test_connectivity_matches_kicad_on_random_boards(request, seed) -> None:
     rng = random.Random(seed)

@@ -6,7 +6,6 @@ import enum
 import logging
 from typing import List, Tuple
 
-import pcbnew
 import pytest
 
 from kbplacer.board_modifier import (
@@ -15,8 +14,6 @@ from kbplacer.board_modifier import (
     ensure_swig_iterator_next,
     get_footprint,
     get_optional_footprint,
-    set_position_by_points,
-    set_side,
 )
 from kbplacer.element_position import Side
 from kbplacer.geometry_backend import (
@@ -25,14 +22,23 @@ from kbplacer.geometry_backend import (
     PythonGeometry,
 )
 
+from .board_api import (
+    Board,
+    Footprint,
+    Layer,
+    Point,
+    create_board,
+    from_mm,
+    get_board_api,
+    point_mm,
+)
 from .conftest import (
     KICAD_VERSION,
-    add_track,
     get_footprints_dir,
-    pointMM,
+    pcbnew,
     prepare_project_file,
+    requires_pcbnew,
     save_and_render,
-    update_netinfo,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,7 +47,11 @@ logger = logging.getLogger(__name__)
 @pytest.fixture(
     autouse=True,
     params=[
-        pytest.param(KicadGeometry, id="kicad-geometry"),
+        pytest.param(
+            KicadGeometry,
+            id="kicad-geometry",
+            marks=requires_pcbnew("KiCad's geometry"),
+        ),
         pytest.param(
             PythonGeometry,
             id="python-geometry",
@@ -70,20 +80,10 @@ class TrackSide(enum.Enum):
     OPPOSITE = 2
 
 
-def add_diode_footprint(board, footprint, request, reference: str = "D1"):
-    library = get_footprints_dir(request)
-    f = pcbnew.FootprintLoad(str(library), footprint)
-    f.SetReference(reference)
-    board.Add(f)
-    return f
-
-
-def add_nets(board, netnames) -> None:
-    net_count = board.GetNetCount()
-    for i, n in enumerate(netnames):
-        net = pcbnew.NETINFO_ITEM(board, n, net_count + i)
-        update_netinfo(board, net)
-        board.Add(net)
+def add_diode_footprint(
+    board: Board, footprint: str, request, reference: str = "D1"
+) -> Footprint:
+    return board.add_footprint(get_footprints_dir(request), footprint, reference)
 
 
 def __get_parameters():
@@ -105,106 +105,75 @@ def __get_parameters():
 def test_track_with_pad_collision(
     footprint, position, side, netlist, tmpdir, request
 ) -> None:
-    board = pcbnew.CreateEmptyBoard()
-    netnames = [n for n in netlist if n != ""]
-    add_nets(board, netnames)
-
-    logger.info("Board nets:")
-    netcodes_map = board.GetNetInfo().NetsByName()
-    for v in netcodes_map.itervalues():
-        logger.info(f"Net: {v.GetNetCode()}:{v.GetNetname()}")
+    pad_net, track_net = netlist
+    board = create_board()
 
     diode = add_diode_footprint(board, footprint, request)
-    pad = diode.FindPadByNumber("2")
-    pad_netlist = netlist[0]
-    if pad_netlist:
-        pad.SetNet(netcodes_map[pad_netlist])
-
-    modifier = BoardModifier(board)
-    set_position_by_points(diode, 0, 0)
-    set_side(diode, Side.BACK)
-
-    pad_position = pad.GetPosition()
-    if KICAD_VERSION < (7, 0, 0):
-        pad_position = pcbnew.VECTOR2I(pad_position)
+    diode.position = Point(0, 0)
+    diode.side = Side.BACK
+    pad = diode.pad("2")
+    pad.net = pad_net
 
     # create track to test
+    half_width = Point(pad.size.x // 2, 0)
     if position == TrackToElementPosition.APART:
-        start = pad_position + pcbnew.VECTOR2I(pad.GetSizeX() // 2, 0)
-        start = start + pcbnew.VECTOR2I_MM(0.5, 0)
+        start = pad.position + half_width + point_mm(0.5, 0)
     elif position == TrackToElementPosition.STARTS_AT:
-        start = pad_position
+        start = pad.position
     elif position == TrackToElementPosition.GOES_THROUGH:
-        start = pad_position - pcbnew.VECTOR2I(pad.GetSizeX() // 2, 0)
-        start = start - pcbnew.VECTOR2I_MM(0.5, 0)
+        start = pad.position - half_width - point_mm(0.5, 0)
     else:
         assert False, "Unexpected position option"
 
-    end = start + pcbnew.VECTOR2I_MM(5, 0)
+    end = start + point_mm(5, 0)
+    layer = Layer.B_CU if side == TrackSide.SAME else Layer.F_CU
 
-    if side == TrackSide.SAME:
-        layer = pcbnew.B_Cu
-    elif side == TrackSide.OPPOSITE:
-        layer = pcbnew.F_Cu
-    else:
-        assert False, "Unexpected side option"
-
-    track = add_track(board, start, end, layer)
-    track_netlist = netlist[1]
-    if track_netlist:
-        track.SetNet(netcodes_map[track_netlist])
-
-    if not pad.IsOnLayer(track.GetLayer()) or position == TrackToElementPosition.APART:
+    if not pad.is_on_layer(layer) or position == TrackToElementPosition.APART:
         expected_collision_result = False
-    elif track_netlist and track_netlist == pad_netlist:
+    elif track_net and track_net == pad_net:
         # same non '0' netlist never colide
         expected_collision_result = False
-    elif track_netlist == "" and position == TrackToElementPosition.STARTS_AT:
+    elif track_net == "" and position == TrackToElementPosition.STARTS_AT:
         expected_collision_result = False
     else:
         expected_collision_result = True
 
-    pad_netlist_str = pad_netlist if pad_netlist else "''"
-    track_netlist_str = track_netlist if track_netlist else "''"
-    logger.info(f"Pad net: {pad_netlist_str}, track net: {track_netlist_str}")
+    logger.info(f"Pad net: '{pad_net}', track net: '{track_net}'")
     if expected_collision_result:
         logger.info("Expecting collision")
     else:
         logger.info("Expecting no collision")
 
-    collide = modifier.test_track_collision(track)
+    with board.kbplacer() as kb:
+        track = kb.new_track(start, end, layer, track_net)
+        collide = BoardModifier(kb.board).test_track_collision(track)
 
-    board.Add(track)
-    board.BuildListOfNets()
+    # only to have it on the image
+    board.add_track(start, end, layer).net = track_net
     save_and_render(board, tmpdir, request)
 
     assert collide == expected_collision_result, "Unexpected track collision result"
 
 
-def add_track_segments_test(
-    steps: List[Tuple[pcbnew.VECTOR2I, bool]], tmpdir, request
-) -> None:
-    board = pcbnew.CreateEmptyBoard()
+def add_track_segments_test(steps: List[Tuple[Point, bool]], tmpdir, request) -> None:
+    board = create_board()
     f = add_diode_footprint(board, "D_SOD-323", request)
+    f.position = Point(0, 0)
+    f.side = Side.BACK
+    pad_position = f.pad("2").position
 
-    modifier = BoardModifier(board)
-    # place footprint
-    set_position_by_points(f, 0, 0)
-    set_side(f, Side.BACK)
-
-    start = f.FindPadByNumber("2").GetPosition()
-
-    for step in steps:
-        direction, should_succeed = step
-        assert start
-        if KICAD_VERSION < (7, 0, 0):
-            start = pcbnew.VECTOR2I(start)
-        end = start + pcbnew.VECTOR2I(*direction)
-        start = modifier.add_track_segment_by_points(start, end)
-        if should_succeed:
-            assert type(start) != type(None), "Unexpected track add failure"
-        else:
-            assert type(start) == type(None), "Unexpected track success"
+    with board.kbplacer() as kb:
+        modifier = BoardModifier(kb.board)
+        start = kb.point(pad_position)
+        for step in steps:
+            direction, should_succeed = step
+            assert start
+            end = start + kb.point(direction)
+            start = modifier.add_track_segment_by_points(start, end)
+            if should_succeed:
+                assert start is not None, "Unexpected track add failure"
+            else:
+                assert start is None, "Unexpected track success"
 
     save_and_render(board, tmpdir, request)
 
@@ -214,8 +183,8 @@ def test_track_with_track_collision_close_to_footprint(tmpdir, request) -> None:
     # adding track which starts at pad but is so short it barely
     # reaches out of it meaning that next track starting there might
     # be incorrectly detected as colliding with pad
-    steps.append((pcbnew.VECTOR2I_MM(-0.4, 0), True))
-    steps.append((pcbnew.VECTOR2I_MM(0, 1), True))
+    steps.append((point_mm(-0.4, 0), True))
+    steps.append((point_mm(0, 1), True))
     add_track_segments_test(steps, tmpdir, request)
 
 
@@ -227,45 +196,50 @@ def test_track_with_track_collision_close_to_footprints_one_good_one_bad(
     # instead going down (where there is nothing to collide with), it goes to left and
     # reaches second pad of diode which should be detected as collision,
     # hence segment should not be added
-    steps.append((pcbnew.VECTOR2I_MM(-0.4, 0), True))
-    steps.append((pcbnew.VECTOR2I_MM(-5, 0), False))
+    steps.append((point_mm(-0.4, 0), True))
+    steps.append((point_mm(-5, 0), False))
     add_track_segments_test(steps, tmpdir, request)
 
 
 def test_track_with_track_collision_close_to_footprint_many_small_tracks(
-    tmpdir, request
+    tmpdir, request, geometry
 ) -> None:
+    if isinstance(geometry, KicadGeometry) and get_board_api().name == "ipc":
+        # Boards created by SWIG in memory have clearance 0. This one was in a file, as
+        # boards of users are, has the default one and tracks collide with each other.
+        # Users see it before KiCad 10 because newer use the other geometry.
+        reason = "routing in circles does not work with real clearance"
+        request.node.add_marker(pytest.mark.xfail(reason=reason, strict=True))
     steps = []
     # kind of ridiculous example but all tracks here should succeed, such
     # scenario should never happen under normal circumstances
-    steps.append((pcbnew.VECTOR2I_MM(-0.4, 0), True))
-    steps.append((pcbnew.VECTOR2I_MM(0, -0.4), True))
-    steps.append((pcbnew.VECTOR2I_MM(0.4, 0), True))
-    steps.append((pcbnew.VECTOR2I_MM(0, 0.4), True))
+    steps.append((point_mm(-0.4, 0), True))
+    steps.append((point_mm(0, -0.4), True))
+    steps.append((point_mm(0.4, 0), True))
+    steps.append((point_mm(0, 0.4), True))
     add_track_segments_test(steps, tmpdir, request)
 
 
 @pytest.mark.parametrize(
     "start,end,layer,expected",
     [
-        (pointMM(0, 0), pointMM(4, 0), pcbnew.B_Cu, True),
-        (pointMM(0, 0), pointMM(4, 0), pcbnew.F_Cu, False),
-        (pointMM(2, -2), pointMM(4, -2), pcbnew.B_Cu, False),
-        (pointMM(2, 2), pointMM(4, 2), pcbnew.B_Cu, False),
+        (point_mm(0, 0), point_mm(4, 0), Layer.B_CU, True),
+        (point_mm(0, 0), point_mm(4, 0), Layer.F_CU, False),
+        (point_mm(2, -2), point_mm(4, -2), Layer.B_CU, False),
+        (point_mm(2, 2), point_mm(4, 2), Layer.B_CU, False),
     ],
 )
 def test_track_with_track_collision(
     start, end, layer, expected, tmpdir, request
 ) -> None:
-    board = pcbnew.CreateEmptyBoard()
-
-    modifier = BoardModifier(board)
-    add_track(board, pointMM(2, -2), pointMM(2, 2), pcbnew.B_Cu)
+    board = create_board()
+    board.add_track(point_mm(2, -2), point_mm(2, 2), Layer.B_CU)
 
     # add track to test:
-    track = add_track(board, start, end, layer)
+    track = board.add_track(start, end, layer)
 
-    collide = modifier.test_track_collision(track)
+    with board.kbplacer() as kb:
+        collide = BoardModifier(kb.board).test_track_collision(kb.item(track))
 
     save_and_render(board, tmpdir, request)
     assert collide == expected, "Unexpected track collision result"
@@ -275,85 +249,65 @@ def test_track_use_netclass_settings(tmpdir, request) -> None:
     pcb_path = f"{tmpdir}/test.kicad_pcb"
 
     prepare_project_file(request, pcb_path)
-    board = pcbnew.NewBoard(pcb_path)
+    board = create_board(project_file=f"{tmpdir}/test.kicad_pro")
 
-    netclasses = board.GetNetClasses()
-    # must be defined in used project file:
-    custom_netclasses = ["Custom1", "Custom2"]
+    # netclasses must be defined in used project file:
+    netclasses = {"n1": "Custom1", "n2": "Custom2"}
 
-    netnames = ["n1", "n2"]
-    add_nets(board, netnames)
-
-    netcodes_map = board.GetNetInfo().NetsByName()
-
-    footprint = "D_SOD-323"
+    diodes = []
     for i in range(2):
-        diode = add_diode_footprint(board, footprint, request, f"D{i + 1}")
-        for j in range(2):
-            pad = diode.FindPadByNumber(f"{j + 1}")
-            pad_netlist = netnames[j]
-            net = netcodes_map[pad_netlist]
-            if KICAD_VERSION < (7, 0, 0):
-                net.SetNetClass(netclasses.Find(custom_netclasses[j]))
-            else:
-                net.SetNetClass(netclasses[custom_netclasses[j]])
-            pad.SetNet(net)
-        if KICAD_VERSION < (7, 0, 0):
-            diode.Move(pcbnew.wxPointMM(0, i * 5))
-        else:
-            diode.Move(pcbnew.VECTOR2I_MM(0, i * 5))
+        diode = add_diode_footprint(board, "D_SOD-323", request, f"D{i + 1}")
+        for j, net in enumerate(netclasses):
+            diode.pad(f"{j + 1}").net = net
+        diode.position = point_mm(0, i * 5)
+        diodes.append(diode)
+    for net, netclass in netclasses.items():
+        board.set_netclass(net, netclass)
 
-    d1 = get_footprint(board, "D1")
-    d2 = get_footprint(board, "D2")
+    with board.kbplacer() as kb:
+        d1 = get_footprint(kb.board, "D1")
+        d2 = get_footprint(kb.board, "D2")
 
-    modifier = BoardModifier(board)
-    for i in range(2):
-        modifier.route(d1.FindPadByNumber(f"{i + 1}"), d2.FindPadByNumber(f"{i + 1}"))
+        modifier = BoardModifier(kb.board)
+        for i in range(2):
+            modifier.route(
+                d1.FindPadByNumber(f"{i + 1}"), d2.FindPadByNumber(f"{i + 1}")
+            )
 
     save_and_render(board, tmpdir, request)
 
-    tracks = board.GetTracks()
-    assert len(tracks) == 2
-    tracks.sort(key=lambda t: t.GetPosition()[0])
-    assert tracks[0].GetWidth() == pcbnew.FromMM(0.2)
-    assert tracks[1].GetWidth() == pcbnew.FromMM(0.4)
+    tracks = sorted(board.tracks, key=lambda t: t.position.x)
+    assert [t.width for t in tracks] == [from_mm(0.2), from_mm(0.4)]
 
 
 def test_find_footprint_raises_when_not_found() -> None:
-    board = pcbnew.CreateEmptyBoard()
-    with pytest.raises(RuntimeError, match=r"Cannot find footprint SW1"):
-        get_footprint(board, "SW1")
+    with create_board().kbplacer() as kb:
+        with pytest.raises(RuntimeError, match=r"Cannot find footprint SW1"):
+            get_footprint(kb.board, "SW1")
 
 
 def test_find_optional_footprint_return_none_when_not_found() -> None:
-    board = pcbnew.CreateEmptyBoard()
-    assert get_optional_footprint(board, "SW1") is None
+    with create_board().kbplacer() as kb:
+        assert get_optional_footprint(kb.board, "SW1") is None
 
 
 def test_duplicate_track_preserves_geometry() -> None:
-    board = pcbnew.CreateEmptyBoard()
-    track = pcbnew.PCB_TRACK(board)
-    if KICAD_VERSION < (7, 0, 0):
-        track.SetStart(pcbnew.wxPointMM(0, 0))
-        track.SetEnd(pcbnew.wxPointMM(5, 0))
-    else:
-        track.SetStart(pcbnew.VECTOR2I_MM(0, 0))
-        track.SetEnd(pcbnew.VECTOR2I_MM(5, 0))
-    track.SetWidth(pcbnew.FromMM(0.2))
-    track.SetLayer(pcbnew.B_Cu)
-    board.Add(track)
+    board = create_board()
+    track = board.add_track(point_mm(0, 0), point_mm(5, 0), Layer.B_CU, from_mm(0.2))
 
-    dup = duplicate_track(track)
+    with board.kbplacer() as kb:
+        dup = kb.track(duplicate_track(kb.item(track)))
 
-    assert dup.GetStart() == track.GetStart()
-    assert dup.GetEnd() == track.GetEnd()
-    assert dup.GetWidth() == track.GetWidth()
-    assert dup.GetLayer() == track.GetLayer()
+        assert dup.start == point_mm(0, 0)
+        assert dup.end == point_mm(5, 0)
+        assert dup.width == from_mm(0.2)
+        assert dup.layer == Layer.B_CU
 
 
 @pytest.mark.skipif(
     KICAD_VERSION < (10, 0, 0), reason="PCB_GROUP available since KiCad 10"
 )
+@requires_pcbnew("`PCB_TRACK.Duplicate` and groups")
 def test_duplicate_track_with_parent_group() -> None:
     board = pcbnew.CreateEmptyBoard()
     track = pcbnew.PCB_TRACK(board)
@@ -377,6 +331,7 @@ def test_duplicate_track_with_parent_group() -> None:
 
 
 @pytest.mark.skipif(KICAD_VERSION >= (10, 0, 7), reason="Not applicable")
+@requires_pcbnew("workaround for SWIG iterators")
 def test_swig_iterator_without_next(request, monkeypatch) -> None:
     # simulate pcbnew build generated with SWIG which does not define legacy
     # `SwigPyIterator.next` used by KiCad's container iterators:

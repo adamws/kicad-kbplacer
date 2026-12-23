@@ -16,6 +16,7 @@ from kbplacer.pair_pads import (
     parse_element_position,
 )
 
+from .board_api import create_board
 from .conftest import get_footprints_dir
 
 # Tools previewing kbplacer placements (kle-ng PCB generator) are tested against
@@ -105,9 +106,8 @@ def test_identity_placement_keeps_footprint_pads(request) -> None:
     result = _dump(request, SMD_DIODE, "0 0 0 FRONT", 0)
     library = get_footprints_dir(request)
     footprint = load_footprint_by_identifier(f"{library}:{SMD_DIODE}")
-    expected = sorted(
-        (p.GetNumber(), p.GetPosition().x, p.GetPosition().y) for p in footprint.Pads()
-    )
+    with create_board().kbplacer() as kb:
+        expected = sorted((p.number, *p.position) for p in kb.footprint(footprint).pads)
     actual = [
         (p["number"], p["switch_local"]["x_nm"], p["switch_local"]["y_nm"])
         for p in result["footprints"][1]["pads"]

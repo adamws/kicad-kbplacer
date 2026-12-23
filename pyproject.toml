@@ -110,8 +110,17 @@ system-packages = true # for `pcbnew` module
 
 [tool.hatch.envs.test.scripts]
 test = "pytest {args:tests}"
-test-plugin-install = "pytest -c /dev/null --ignore tools --test-plugin-installation --continue-on-collection-errors -k test_with_examples tests"
+test-plugin-install = "pytest -c /dev/null --ignore tools --test-plugin-installation --board-api=swig --continue-on-collection-errors -k test_with_examples tests"
 benchmark = "pytest tests/test_performance.py --no-cov --benchmark-enable --benchmark-autosave {args}"
+
+# Client of the KiCad IPC API, tests use it on KiCad 10 and newer (`tests/board_api`).
+# `kicad-python` is for KiCad 10 only, headless mode of KiCad 11 needs the nightly package
+# which works with both. Switch to `kicad-python` once a release for KiCad 11 is out.
+# Only on Linux because on other systems tests of KiCad 10 use `pcbnew`.
+[tool.hatch.envs.test.overrides]
+platform.linux.extra-dependencies = [
+  "kicad-python-nightly==0.10.0.dev2026121722504800000383",
+]
 
 [tool.hatch.envs.lint]
 detached = true

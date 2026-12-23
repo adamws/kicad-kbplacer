@@ -17,6 +17,8 @@ from kbplacer.footprint_loader import (
 )
 from kbplacer.kle_serial import Key
 
+from .board_api import create_board
+
 
 class TestUtilityFunctions:
     """Tests for utility functions."""
@@ -398,11 +400,11 @@ class TestSwitchFootprintLoader:
         fp = loader.load()
 
         assert fp is not None
-        assert fp.GetFPID().GetUniStringLibItemName() == "SW_Cherry_MX_PCB_1.00u"
         # The FPID must carry the library nickname (derived from the .pretty
         # directory name) so schematic-parity DRC does not report a
         # footprint_symbol_mismatch against the symbol's `tests:...` footprint.
-        assert str(fp.GetFPID().GetLibNickname()) == "tests"
+        with create_board().kbplacer() as kb:
+            assert kb.footprint(fp).lib_id == "tests:SW_Cherry_MX_PCB_1.00u"
 
     def test_load_template_footprint(self, examples_library) -> None:
         loader = SwitchFootprintLoader(f"{examples_library}:SW_Cherry_MX_PCB_{{:.2f}}u")
@@ -410,7 +412,8 @@ class TestSwitchFootprintLoader:
         # Load 1.5u footprint
         fp = loader.load(key=Key(width=1.5))
         assert fp is not None
-        assert fp.GetFPID().GetUniStringLibItemName() == "SW_Cherry_MX_PCB_1.50u"
+        with create_board().kbplacer() as kb:
+            assert kb.footprint(fp).name == "SW_Cherry_MX_PCB_1.50u"
 
     def test_load_invalid_footprint(self, tmpdir) -> None:
         lib_path = Path(tmpdir) / "test.pretty"

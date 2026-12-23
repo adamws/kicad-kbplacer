@@ -12,7 +12,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pcbnew
 import pytest
 import sexpdata
 
@@ -20,8 +19,10 @@ from kbplacer.board_builder import BoardBuilder
 from kbplacer.led_schematic_builder import PAPER_SIZES, create_led_chain_schematic
 from kbplacer.schematic_builder import can_create_schematic, create_key_matrix_schematic
 
+from .board_api import Net, load_board, wrap_board
 from .conftest import (
     KICAD_VERSION,
+    communicate,
     default_schematic_kwargs,
     filter_kiacd10_errs,
     generate_netlist,
@@ -108,13 +109,8 @@ def parse_netlist_file(netlist_path: Path):
         return nets_parsed
 
 
-def parse_netinfo_item(netinfo: pcbnew.NETINFO_ITEM):
-    netinfo_parsed = {
-        "code": netinfo.GetNetCode(),
-        "name": netinfo.GetNetname(),
-        "class": netinfo.GetNetClassName(),
-    }
-    return netinfo_parsed
+def parse_board_net(net: Net):
+    return {"code": net.code, "name": net.name, "class": net.netclass}
 
 
 def assert_board_schematic_footprint_parity(request, tmpdir, pcb_file) -> None:
@@ -209,7 +205,7 @@ class TestSchematicBuilderCli:
             },
             flags=["--create-pcb-file"],
         )
-        outs, errs = p.communicate()
+        outs, errs = communicate(p)
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -239,13 +235,9 @@ class TestSchematicBuilderCli:
         # We generate schematic and pcb files independently
         # and hope that they would match...
 
-        board = pcbnew.LoadBoard(str(pcb_file))
-        board_nets = board.GetNetsByNetcode()
-        board_nets_parsed = []
-        for netcode, netinfo in board_nets.items():
-            netinfo_parsed = parse_netinfo_item(netinfo)
-            logger.debug(f"{netcode=} {netinfo_parsed=}")
-            board_nets_parsed.append(netinfo_parsed)
+        board = load_board(pcb_file)
+        board_nets_parsed = [parse_board_net(net) for net in board.nets]
+        logger.debug(f"{board_nets_parsed=}")
 
         # Compare nets from schematic and board.
         # Filter out netcode=0 and ignore 'nodes' field.
@@ -255,7 +247,7 @@ class TestSchematicBuilderCli:
         # in the file and should match.
         def _normalize(nets):
             if KICAD_VERSION >= (10, 0, 0):
-                return [(n["name"], n["class"]) for n in nets if int(n["code"]) != 0]
+                return [(n["name"], n["class"]) for n in nets if n["name"]]
             return [
                 (int(n["code"]), n["name"], n["class"])
                 for n in nets
@@ -315,7 +307,7 @@ class TestSchematicBuilderCli:
                 "flat",
             ],
         )
-        outs, errs = p.communicate()
+        outs, errs = communicate(p)
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -410,7 +402,7 @@ class TestSchematicBuilderCli:
                 "flat",
             ],
         )
-        outs, errs = p.communicate()
+        outs, errs = communicate(p)
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -433,11 +425,11 @@ class TestSchematicBuilderCli:
         # Board's LED/cap FPIDs must match the LED-chain sheet's own symbols,
         # per unique physical position (4 keys -> LED1..LED4/C1..C4).
         led_chain_footprints = footprint_by_reference(led_schematic_file)
-        board = pcbnew.LoadBoard(str(pcb_file))
+        board = load_board(pcb_file)
         board_footprints = {
-            fp.GetReference(): str(fp.GetFPID().GetUniStringLibId())
-            for fp in board.GetFootprints()
-            if fp.GetReference().startswith(("LED", "C"))
+            fp.reference: fp.lib_id
+            for fp in board.footprints
+            if fp.reference.startswith(("LED", "C"))
         }
         assert sorted(board_footprints) == [
             "C1",
@@ -471,7 +463,7 @@ class TestSchematicBuilderCli:
         # only those against the same-named nets on the board.
         def _normalize(nets):
             if KICAD_VERSION >= (10, 0, 0):
-                return {(n["name"], n["class"]) for n in nets if int(n["code"]) != 0}
+                return {(n["name"], n["class"]) for n in nets if n["name"]}
             return {
                 (int(n["code"]), n["name"], n["class"])
                 for n in nets
@@ -483,9 +475,7 @@ class TestSchematicBuilderCli:
             [n for n in led_nets_parsed if n["name"].startswith(led_net_prefixes)]
         )
 
-        board_nets_parsed = [
-            parse_netinfo_item(netinfo) for netinfo in board.GetNetsByNetcode().values()
-        ]
+        board_nets_parsed = [parse_board_net(net) for net in board.nets]
         board_led_nets = _normalize(
             [n for n in board_nets_parsed if n["name"].startswith(led_net_prefixes)]
         )
@@ -545,7 +535,7 @@ class TestSchematicBuilderCli:
                 "flat",
             ],
         )
-        outs, errs = p.communicate()
+        outs, errs = communicate(p)
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -576,8 +566,8 @@ class TestSchematicBuilderCli:
         ]
 
         # No capacitor footprints on the board either.
-        board = pcbnew.LoadBoard(str(pcb_file))
-        board_refs = {fp.GetReference() for fp in board.GetFootprints()}
+        board = load_board(pcb_file)
+        board_refs = {fp.reference for fp in board.footprints}
         assert sorted(ref for ref in board_refs if ref.startswith("LED")) == [
             "LED1",
             "LED2",
@@ -629,7 +619,7 @@ class TestSchematicBuilderCli:
                 "--diode-footprint": diode_footprint,
             },
         )
-        _, errs = p.communicate()
+        _, errs = communicate(p)
 
         if sys.platform != "darwin":
             assert filter_kiacd10_errs(errs) == ""
@@ -664,7 +654,7 @@ class TestSchematicBuilderCli:
                 "--sch-file": str(schematic_file),
             },
         )
-        _, errs = p.communicate()
+        _, errs = communicate(p)
 
         assert f"File {schematic_file} already exist, aborting" in errs
         assert p.returncode == 1
@@ -690,7 +680,7 @@ class TestSchematicBuilderCli:
                 "--stabilizer-footprint": "SomeLib.pretty:Stabilizer_Cherry_MX_2u",
             },
         )
-        _, errs = p.communicate()
+        _, errs = communicate(p)
 
         assert (
             "Stabilizer footprint, if defined, must use size-templated definition"
@@ -715,7 +705,7 @@ class TestSchematicBuilderCli:
                 "--sch-file": str(schematic_file),
             },
         )
-        _, errs = p.communicate()
+        _, errs = communicate(p)
 
         assert "Matrix coordinates label missing or invalid" in errs
         assert p.returncode == 1
@@ -792,13 +782,11 @@ class TestEncoderBoardSchematic:
             diode_footprint=diode_footprint,
             encoder_footprint=encoder_footprint,
         )
-        board = builder.create_board(layout_file)
-        board.Save(str(pcb_file))
+        board = wrap_board(builder.create_board(layout_file))
+        board.save(pcb_file)
 
         # Verify encoder footprints are present in the board
-        encoder_fps = [
-            f for f in board.GetFootprints() if f.GetValue() == "RotaryEncoder_Switch"
-        ]
+        encoder_fps = [f for f in board.footprints if f.value == "RotaryEncoder_Switch"]
         assert len(encoder_fps) == expected_encoder_count, (
             f"Expected {expected_encoder_count} encoder footprints, "
             f"got {len(encoder_fps)}"
@@ -812,12 +800,8 @@ class TestEncoderBoardSchematic:
         for n in nets_parsed:
             logger.debug(n)
 
-        board_nets = board.GetNetsByNetcode()
-        board_nets_parsed = []
-        for netcode, netinfo in board_nets.items():
-            netinfo_parsed = parse_netinfo_item(netinfo)
-            logger.debug(f"{netcode=} {netinfo_parsed=}")
-            board_nets_parsed.append(netinfo_parsed)
+        board_nets_parsed = [parse_board_net(net) for net in board.nets]
+        logger.debug(f"{board_nets_parsed=}")
 
         # Compare nets from schematic and board.
         # Filter out unconnected nets (encoder A/B/C output pins are
@@ -829,7 +813,7 @@ class TestEncoderBoardSchematic:
                 return [
                     (n["name"].lstrip("/"), n["class"])
                     for n in nets
-                    if int(n["code"]) != 0 and "unconnected" not in n["name"]
+                    if n["name"] and "unconnected" not in n["name"]
                 ]
             return [
                 (int(n["code"]), n["name"], n["class"])
@@ -936,14 +920,12 @@ class TestMatrixNetNameParity:
             switch_footprint=switch_footprint,
             diode_footprint=diode_footprint,
         )
-        board = builder.create_board(layout_file)
-        board.Save(str(pcb_file))
+        board = wrap_board(builder.create_board(layout_file))
+        board.save(pcb_file)
 
         # Matrix net names present on the board.
         board_matrix_nets = {
-            str(n.GetNetname())
-            for n in board.GetNetsByNetcode().values()
-            if str(n.GetNetname()).startswith(("COL", "ROW"))
+            n.name for n in board.nets if n.name.startswith(("COL", "ROW"))
         }
 
         # Matrix labels emitted into the schematic.
@@ -1014,8 +996,8 @@ class TestLedChainNetNameParity:
             led_footprint=led_footprint,
             cap_footprint=cap_footprint,
         )
-        board = builder.create_board(layout_file, create_leds=True)
-        board.Save(str(pcb_file))
+        board = wrap_board(builder.create_board(layout_file, create_leds=True))
+        board.save(pcb_file)
 
         led_net_prefixes = ("VCC", "GND", "LEDIN", "LEDOUT", "Net-(LED")
 
@@ -1027,11 +1009,7 @@ class TestLedChainNetNameParity:
             if n["name"] and n["name"].startswith(led_net_prefixes)
         }
 
-        board_nets = {
-            str(n.GetNetname())
-            for n in board.GetNetsByNetcode().values()
-            if str(n.GetNetname()).startswith(led_net_prefixes)
-        }
+        board_nets = {n.name for n in board.nets if n.name.startswith(led_net_prefixes)}
 
         assert schematic_nets == board_nets
         # Directly encode the digit-count lexicographic quirk.
@@ -1486,7 +1464,7 @@ class TestStartIndexCli:
                 "--start-index": "5",
             },
         )
-        _, errs = p.communicate()
+        _, errs = communicate(p)
 
         if sys.platform != "darwin":
             assert filter_kiacd10_errs(errs) == ""

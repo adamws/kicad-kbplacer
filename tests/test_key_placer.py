@@ -14,19 +14,9 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Iterator, List, Tuple
 
-import pcbnew
 import pytest
 
 import kbplacer.key_placer
-from kbplacer.board_modifier import (
-    get_footprint,
-    get_orientation,
-    get_position,
-    get_side,
-    set_position,
-    set_rotation,
-    set_side,
-)
 from kbplacer.defaults import DEFAULT_DIODE_POSITION, ZERO_POSITION
 from kbplacer.element_position import ElementInfo, ElementPosition, PositionOption, Side
 from kbplacer.key_placer import (
@@ -46,15 +36,15 @@ from kbplacer.kle_serial import (
 )
 from kbplacer.plugin_error import PluginError
 
+from .board_api import Board, Footprint, Point, create_board, from_mm, point_mm
 from .conftest import (
     KICAD_VERSION,
     add_diode_footprint,
     add_led_footprint,
     add_stabilizer_footprint,
     add_switch_footprint,
-    equal_ignore_order,
+    requires_pcbnew,
     save_and_render,
-    update_netinfo,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,37 +58,39 @@ ENCODER_SHAFT_CENTER_OFFSET = (7.5, 2.5)
 
 def get_board_with_one_switch(
     request, footprint: str, number_of_diodes: int = 1
-) -> Tuple[pcbnew.BOARD, pcbnew.FOOTPRINT, List[pcbnew.FOOTPRINT]]:
-    board = pcbnew.CreateEmptyBoard()
-    net_count = board.GetNetCount()
-
-    def _add_net(name: str, netcode: int) -> pcbnew.NETINFO_ITEM:
-        net = pcbnew.NETINFO_ITEM(board, name, netcode)
-        update_netinfo(board, net)
-        board.Add(net)
-        return net
-
-    switch_diode_net = _add_net("Net-(D-Pad2)", net_count)
-    column_net = _add_net("COL1", net_count + 1)
-    row_net = _add_net("ROW1", net_count + 2)
+) -> Tuple[Board, Footprint, List[Footprint]]:
+    board = create_board()
 
     switch = add_switch_footprint(board, request, 1, footprint=footprint)
-    for p in switch.Pads():
-        if p.GetNumber() == "2":
-            p.SetNet(switch_diode_net)
+    # there may be many pads with the same number
+    switch_nets = {"1": "COL1", "2": "Net-(D-Pad2)"}
+    for p in switch.pads:
+        if p.number in switch_nets:
+            p.net = switch_nets[p.number]
 
     diodes = []
     for i in range(number_of_diodes):
         diode = add_diode_footprint(board, request, i + 1)
-        diode.FindPadByNumber("1").SetNet(row_net)
-        diode.FindPadByNumber("2").SetNet(switch_diode_net)
+        diode.pad("1").net = "ROW1"
+        diode.pad("2").net = "Net-(D-Pad2)"
         diodes.append(diode)
 
-    for p in switch.Pads():
-        if p.GetNumber() == "1":
-            p.SetNet(column_net)
-
     return board, switch, diodes
+
+
+def run_key_placer(board: Board, *args, **kwargs) -> None:
+    with board.kbplacer() as kb:
+        KeyPlacer(kb.board).run(*args, **kwargs)
+
+
+def route_switch_with_diode(board: Board, switch, diodes, cleanup=False) -> None:
+    with board.kbplacer() as kb:
+        key_placer = KeyPlacer(kb.board)
+        key_placer.route_switch_with_diode(
+            kb.item(switch), [kb.item(d) for d in diodes]
+        )
+        if cleanup:
+            key_placer.remove_dangling_tracks()
 
 
 def assert_iterator_end(iterator: Iterator) -> None:
@@ -106,23 +98,9 @@ def assert_iterator_end(iterator: Iterator) -> None:
         next(iterator)
 
 
-def assert_board_tracks(
-    expected: list[Tuple[int, int]] | None, board: pcbnew.BOARD
-) -> None:
-    expected_points = [pcbnew.VECTOR2I(*x) for x in expected] if expected else None
-    points = []
-    for track in board.GetTracks():
-        start = track.GetStart()
-        if start not in points:
-            points.append(start)
-        end = track.GetEnd()
-        if end not in points:
-            points.append(end)
-
-    if expected_points:
-        assert equal_ignore_order(points, expected_points)
-    else:
-        assert not points
+def assert_board_tracks(expected: list[Tuple[int, int]] | None, board: Board) -> None:
+    points = {point for t in board.tracks for point in (t.start, t.end)}
+    assert points == {Point(*x) for x in expected or []}
 
 
 @pytest.mark.parametrize(
@@ -182,20 +160,11 @@ def test_diode_switch_routing(
     position, orientation, side, expected, tmpdir, request
 ) -> None:
     board, switch, diodes = get_board_with_one_switch(request, "SW_Cherry_MX_PCB_1.00u")
-    key_placer = KeyPlacer(board)
+    diodes[0].position = switch.pad("2").position + point_mm(*position)
+    diodes[0].side = side
+    diodes[0].orientation = orientation
 
-    switch_pad = switch.FindPadByNumber("2")
-    switch_pad_position = switch_pad.GetPosition()
-    if KICAD_VERSION < (7, 0, 0):
-        switch_pad_position = pcbnew.VECTOR2I(switch_pad_position)
-
-    diode_position = switch_pad_position + pcbnew.VECTOR2I_MM(*position)
-    set_position(diodes[0], diode_position)
-    set_side(diodes[0], side)
-    set_rotation(diodes[0], orientation)
-
-    key_placer.route_switch_with_diode(switch, diodes)
-    key_placer.remove_dangling_tracks()
+    route_switch_with_diode(board, switch, diodes, cleanup=True)
 
     save_and_render(board, tmpdir, request)
     assert_board_tracks(expected, board)
@@ -217,12 +186,10 @@ def test_diode_switch_routing_complicated_footprint(
     board, switch, diodes = get_board_with_one_switch(
         request, "Kailh_socket_PG1350_optional_reversible"
     )
-    key_placer = KeyPlacer(board)
+    diodes[0].position = point_mm(*position)
+    diodes[0].orientation = orientation
 
-    set_position(diodes[0], pcbnew.VECTOR2I_MM(*position))
-    set_rotation(diodes[0], orientation)
-
-    key_placer.route_switch_with_diode(switch, diodes)
+    route_switch_with_diode(board, switch, diodes)
 
     save_and_render(board, tmpdir, request)
     assert_board_tracks(expected, board)
@@ -232,12 +199,10 @@ def test_multi_diode_switch_routing(tmpdir, request) -> None:
     board, switch, diodes = get_board_with_one_switch(
         request, "SW_Cherry_MX_PCB_1.00u", number_of_diodes=2
     )
-    key_placer = KeyPlacer(board)
     diode_positions = [(0, 5), (0, -10)]
     for position, diode in zip(diode_positions, diodes):
-        set_position(diode, pcbnew.VECTOR2I_MM(*position))
-        set_rotation(diode, 0)
-    key_placer.route_switch_with_diode(switch, diodes)
+        diode.position = point_mm(*position)
+    route_switch_with_diode(board, switch, diodes)
 
     save_and_render(board, tmpdir, request)
 
@@ -253,14 +218,13 @@ def test_multi_diode_switch_routing(tmpdir, request) -> None:
 
 def test_diode_switch_routing_not_matching_nets(tmpdir, request, caplog) -> None:
     board, switch, diodes = get_board_with_one_switch(request, "SW_Cherry_MX_PCB_1.00u")
-    key_placer = KeyPlacer(board)
 
     assert len(diodes) == 1
-    diodes[0].FindPadByNumber("2").SetNet(None)
-    set_position(diodes[0], pcbnew.VECTOR2I_MM(0, 5))
+    diodes[0].pad("2").net = ""
+    diodes[0].position = point_mm(0, 5)
 
     with caplog.at_level(logging.ERROR):
-        key_placer.route_switch_with_diode(switch, diodes)
+        route_switch_with_diode(board, switch, diodes)
     save_and_render(board, tmpdir, request)
 
     assert "Could not find pads with the same net, routing skipped" in caplog.text
@@ -271,13 +235,13 @@ def test_multi_diode_illegal_position_setting(request) -> None:
     board, _, _ = get_board_with_one_switch(
         request, "SW_Cherry_MX_PCB_1.00u", number_of_diodes=2
     )
-    key_placer = KeyPlacer(board)
 
     with pytest.raises(
         PluginError,
         match=r"The 'Custom' position not supported for multiple diodes per switch",
     ):
-        key_placer.run(
+        run_key_placer(
+            board,
             "",  # not important, should raise even when layout not provided
             ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1),
             ElementInfo("D{}", PositionOption.CUSTOM, ZERO_POSITION, ""),
@@ -288,76 +252,34 @@ def get_2x2_layout_path(request) -> str:
     return f"{request.fspath.dirname}/../examples/2x2/kle-internal.json"
 
 
-def add_2x2_nets(board):
-    net_count = board.GetNetCount()
-    for i, n in enumerate(
-        [
-            "COL0",
-            "COL1",
-            "ROW0",
-            "ROW1",
-            "Net-D1-Pad2",
-            "Net-D2-Pad2",
-            "Net-D3-Pad2",
-            "Net-D4-Pad2",
-        ]
-    ):
-        net = pcbnew.NETINFO_ITEM(board, n, net_count + i)
-        update_netinfo(board, net)
-        board.Add(net)
-    return board.GetNetInfo().NetsByName()
-
-
-def get_board_for_2x2_example(request) -> pcbnew.BOARD:
-    board = pcbnew.CreateEmptyBoard()
-    netcodes_map = add_2x2_nets(board)
+def get_board_for_2x2_example(request) -> Board:
+    board = create_board()
     for i in range(1, 5):
         switch = add_switch_footprint(board, request, i)
-        switch.FindPadByNumber("1").SetNet(netcodes_map[f"COL{(i - 1) & 0x01}"])
-        switch.FindPadByNumber("2").SetNet(netcodes_map[f"Net-D{i}-Pad2"])
+        switch.pad("1").net = f"COL{(i - 1) & 0x01}"
+        switch.pad("2").net = f"Net-D{i}-Pad2"
         diode = add_diode_footprint(board, request, i)
-        diode.FindPadByNumber("1").SetNet(netcodes_map[f"ROW{i // 3}"])
-        diode.FindPadByNumber("2").SetNet(netcodes_map[f"Net-D{i}-Pad2"])
+        diode.pad("1").net = f"ROW{i // 3}"
+        diode.pad("2").net = f"Net-D{i}-Pad2"
     return board
 
 
-def add_2x2_direct_pin_nets(board):
-    net_count = board.GetNetCount()
-    for i, n in enumerate(
-        [
-            "GND",
-            "SW1",
-            "SW2",
-            "SW3",
-            "SW4",
-        ]
-    ):
-        net = pcbnew.NETINFO_ITEM(board, n, net_count + i)
-        update_netinfo(board, net)
-        board.Add(net)
-    return board.GetNetInfo().NetsByName()
-
-
-def get_board_for_2x2_direct_pin_example(request) -> pcbnew.BOARD:
-    board = pcbnew.CreateEmptyBoard()
-    netcodes_map = add_2x2_direct_pin_nets(board)
+def get_board_for_2x2_direct_pin_example(request) -> Board:
+    board = create_board()
     for i in range(1, 5):
         switch = add_switch_footprint(board, request, i)
-        switch.FindPadByNumber("1").SetNet(netcodes_map[f"SW{i}"])
-        switch.FindPadByNumber("2").SetNet(netcodes_map["GND"])
+        switch.pad("1").net = f"SW{i}"
+        switch.pad("2").net = "GND"
     return board
 
 
-def assert_2x2_layout_switches(
-    board: pcbnew.BOARD, key_distance: Tuple[float, float]
-) -> None:
-    switches = [get_footprint(board, f"SW{i}") for i in range(1, 5)]
-    positions = [get_position(switch) for switch in switches]
-    assert positions[0] == pcbnew.VECTOR2I_MM(key_distance[0] * 2, key_distance[1] * 2)
-    assert positions[1] - positions[0] == pcbnew.VECTOR2I_MM(key_distance[0], 0)
-    assert positions[2] - positions[0] == pcbnew.VECTOR2I_MM(0, key_distance[1])
-    assert positions[3] - positions[2] == pcbnew.VECTOR2I_MM(key_distance[0], 0)
-    assert positions[3] - positions[1] == pcbnew.VECTOR2I_MM(0, key_distance[1])
+def assert_2x2_layout_switches(board: Board, key_distance: Tuple[float, float]) -> None:
+    positions = [board.footprint(f"SW{i}").position for i in range(1, 5)]
+    assert positions[0] == point_mm(key_distance[0] * 2, key_distance[1] * 2)
+    assert positions[1] - positions[0] == point_mm(key_distance[0], 0)
+    assert positions[2] - positions[0] == point_mm(0, key_distance[1])
+    assert positions[3] - positions[2] == point_mm(key_distance[0], 0)
+    assert positions[3] - positions[1] == point_mm(0, key_distance[1])
 
 
 @pytest.mark.parametrize(
@@ -376,9 +298,9 @@ def assert_2x2_layout_switches(
 )
 def test_switch_distance(key_distance, tmpdir, request) -> None:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     diode_position = DEFAULT_DIODE_POSITION
-    key_placer.run(
+    run_key_placer(
+        board,
         get_2x2_layout_path(request),
         ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1),
         ElementInfo("D{}", PositionOption.DEFAULT, diode_position, ""),
@@ -389,11 +311,11 @@ def test_switch_distance(key_distance, tmpdir, request) -> None:
     save_and_render(board, tmpdir, request)
 
     assert_2x2_layout_switches(board, key_distance)
-    switches = [get_footprint(board, f"SW{i}") for i in range(1, 5)]
-    diodes = [get_footprint(board, f"D{i}") for i in range(1, 5)]
+    switches = [board.footprint(f"SW{i}") for i in range(1, 5)]
+    diodes = [board.footprint(f"D{i}") for i in range(1, 5)]
     for switch, diode in zip(switches, diodes):
         x, y = diode_position.x, diode_position.y
-        assert get_position(diode) == get_position(switch) + pcbnew.VECTOR2I_MM(x, y)
+        assert diode.position == switch.position + point_mm(x, y)
 
 
 @pytest.mark.parametrize(
@@ -409,8 +331,8 @@ def test_switch_distance(key_distance, tmpdir, request) -> None:
 )
 def test_layout_offset(layout_offset, key_distance, tmpdir, request) -> None:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
-    key_placer.run(
+    run_key_placer(
+        board,
         get_2x2_layout_path(request),
         ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1),
         ElementInfo("D{}", PositionOption.DEFAULT, DEFAULT_DIODE_POSITION, ""),
@@ -418,41 +340,37 @@ def test_layout_offset(layout_offset, key_distance, tmpdir, request) -> None:
         layout_offset=layout_offset,
     )
 
-    sw1 = get_footprint(board, "SW1")
-    sw1_pos = get_position(sw1)
+    sw1_pos = board.footprint("SW1").position
 
     if layout_offset is not None:
         ox, oy = layout_offset
-        assert sw1_pos == pcbnew.VECTOR2I_MM(ox, oy)
+        assert sw1_pos == point_mm(ox, oy)
     else:
         # auto-calculated: 2U margin
-        assert sw1_pos == pcbnew.VECTOR2I_MM(key_distance[0] * 2, key_distance[1] * 2)
+        assert sw1_pos == point_mm(key_distance[0] * 2, key_distance[1] * 2)
 
 
 def test_diode_placement_ignore(tmpdir, request) -> None:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo(
         "D{}", PositionOption.UNCHANGED, DEFAULT_DIODE_POSITION, ""
     )
-    key_placer.run(get_2x2_layout_path(request), key_info, diode_info, False)
+    run_key_placer(board, get_2x2_layout_path(request), key_info, diode_info, False)
 
     save_and_render(board, tmpdir, request)
 
     assert_2x2_layout_switches(board, (19.05, 19.05))
-    diodes = [get_footprint(board, f"D{i}") for i in range(1, 5)]
-    positions = [get_position(diode) for diode in diodes]
-    for pos in positions:
-        assert pos == pcbnew.VECTOR2I(0, 0)
+    diodes = [board.footprint(f"D{i}") for i in range(1, 5)]
+    for diode in diodes:
+        assert diode.position == Point(0, 0)
     # running without routing enabled, 'router' is not that good yet to correctly
     # handle illegal (overlapping) diodes
-    assert len(board.GetTracks()) == 0
+    assert len(board.tracks) == 0
 
 
 def test_placer_invalid_layout(tmpdir, request) -> None:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("D{}", PositionOption.DEFAULT, DEFAULT_DIODE_POSITION, "")
 
@@ -461,97 +379,87 @@ def test_placer_invalid_layout(tmpdir, request) -> None:
         json.dump({"some": "urecognized layout format"}, f)
 
     with pytest.raises(RuntimeError):
-        key_placer.run(layout_path, key_info, diode_info, True)
+        run_key_placer(board, layout_path, key_info, diode_info, True)
+
+
+def assert_switch_iterator(
+    board: Board, iterator_type, keyboard, expected_keys, expected_references
+) -> None:
+    with board.kbplacer() as kb:
+        iterator = iterator_type(keyboard, KeyMatrix(kb.board, "SW{}", "D{}"))
+        result = [(key, kb.footprint(f).reference) for key, f in iterator]
+        assert_iterator_end(iterator)
+    assert result == list(zip(expected_keys, expected_references))
+    assert len(result) == len(expected_references)
 
 
 def test_switch_iterator_default_mode(request) -> None:
     board = get_board_for_2x2_example(request)
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
     with open(get_2x2_layout_path(request), "r") as f:
         layout = json.load(f)
         keyboard = get_keyboard(layout)
 
-    iterator = KeyboardSwitchIterator(keyboard, key_matrix)
-    expected_keys = iter(keyboard.keys)
-    expected_footprints = iter(["SW1", "SW2", "SW3", "SW4"])
-    count = 0
-    for key, footprint in iterator:
-        count += 1
-        assert key == next(expected_keys)
-        assert footprint.GetReference() == next(expected_footprints)
-    assert count == 4
-    assert_iterator_end(iterator)
+    assert_switch_iterator(
+        board,
+        KeyboardSwitchIterator,
+        keyboard,
+        keyboard.keys,
+        ["SW1", "SW2", "SW3", "SW4"],
+    )
 
 
 def test_switch_iterator_default_mode_missing_footprint(request) -> None:
     board = get_board_for_2x2_example(request)
-    sw2 = board.FindFootprintByReference("SW2")
-    board.RemoveNative(sw2)
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
+    board.remove(board.footprint("SW2"))
     with open(get_2x2_layout_path(request), "r") as f:
         layout = json.load(f)
         keyboard = get_keyboard(layout)
 
-    iterator = KeyboardSwitchIterator(keyboard, key_matrix)
-    with pytest.raises(
-        PluginError,
-        match=(
-            "Could not find switch 'SW2', aborting.\n"
-            "Provided keyboard layout requires 4 keys, found 3 "
-            "footprints with 'SW{}' annotation."
-        ),
-    ):
-        for _, _ in iterator:
-            pass
+    expected_error = (
+        "Could not find switch 'SW2', aborting.\n"
+        "Provided keyboard layout requires 4 keys, found 3 "
+        "footprints with 'SW{}' annotation."
+    )
+    with pytest.raises(PluginError, match=expected_error):
+        assert_switch_iterator(board, KeyboardSwitchIterator, keyboard, [], [])
 
 
 def test_switch_iterator_explicit_annotation_mode(request) -> None:
     board = get_board_for_2x2_example(request)
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
     with open(get_2x2_layout_path(request), "r") as f:
         layout = json.load(f)
         keyboard = get_keyboard(layout)
     expected_order = ["3", "1", "4", "2"]
     for i, k in enumerate(keyboard.keys):
         k.set_label(KeyboardSwitchIterator.EXPLICIT_ANNOTATION_LABEL, expected_order[i])
-    iterator = KeyboardSwitchIterator(keyboard, key_matrix)
-    expected_keys = iter(keyboard.keys)
-    expected_footprints = iter([f"SW{i}" for i in expected_order])
-    count = 0
-    for key, footprint in iterator:
-        count += 1
-        assert key == next(expected_keys)
-        assert footprint.GetReference() == next(expected_footprints)
-    assert count == 4
-    assert_iterator_end(iterator)
+    assert_switch_iterator(
+        board,
+        KeyboardSwitchIterator,
+        keyboard,
+        keyboard.keys,
+        [f"SW{i}" for i in expected_order],
+    )
 
 
 def test_switch_iterator_explicit_annotation_mode_missing_footprint(request) -> None:
     board = get_board_for_2x2_example(request)
-    sw2 = board.FindFootprintByReference("SW2")
-    board.RemoveNative(sw2)
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
+    board.remove(board.footprint("SW2"))
     with open(get_2x2_layout_path(request), "r") as f:
         layout = json.load(f)
         keyboard = get_keyboard(layout)
     expected_order = ["3", "1", "4", "2"]
     for i, k in enumerate(keyboard.keys):
         k.set_label(KeyboardSwitchIterator.EXPLICIT_ANNOTATION_LABEL, expected_order[i])
-    iterator = KeyboardSwitchIterator(keyboard, key_matrix)
-    with pytest.raises(
-        PluginError,
-        match=(
-            "Provided keyboard layout uses explicit annotations but "
-            "could not find switch 'SW2', aborting."
-        ),
-    ):
-        for _, _ in iterator:
-            pass
+    expected_error = (
+        "Provided keyboard layout uses explicit annotations but "
+        "could not find switch 'SW2', aborting."
+    )
+    with pytest.raises(PluginError, match=expected_error):
+        assert_switch_iterator(board, KeyboardSwitchIterator, keyboard, [], [])
 
 
 def test_switch_iterator_default_mode_ignore_decal(request) -> None:
     board = get_board_for_2x2_example(request)
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
     with open(get_2x2_layout_path(request), "r") as f:
         layout = json.load(f)
         # add some decal keys
@@ -561,16 +469,13 @@ def test_switch_iterator_default_mode_ignore_decal(request) -> None:
             layout["keys"].append(k)
         keyboard = get_keyboard(layout)
 
-    iterator = KeyboardSwitchIterator(keyboard, key_matrix)
-    expected_keys = iter(keyboard.keys[0:4])
-    expected_footprints = iter(["SW1", "SW2", "SW3", "SW4"])
-    count = 0
-    for key, footprint in iterator:
-        count += 1
-        assert key == next(expected_keys)
-        assert footprint.GetReference() == next(expected_footprints)
-    assert count == 4
-    assert_iterator_end(iterator)
+    assert_switch_iterator(
+        board,
+        KeyboardSwitchIterator,
+        keyboard,
+        keyboard.keys[0:4],
+        ["SW1", "SW2", "SW3", "SW4"],
+    )
 
 
 @pytest.mark.parametrize(
@@ -585,19 +490,13 @@ def test_switch_iterator_via_annotation_mode(request, labels) -> None:
     board = get_board_for_2x2_example(request)
 
     def _swap_columns(s1: str, s2: str):
-        sw1 = board.FindFootprintByReference(s1)
-        sw1p1 = sw1.FindPadByNumber("1")
-        n1 = sw1p1.GetNet()
-        sw2 = board.FindFootprintByReference(s2)
-        sw2p1 = sw2.FindPadByNumber("1")
-        n2 = sw2p1.GetNet()
-        sw1p1.SetNet(n2)
-        sw2p1.SetNet(n1)
+        pad1 = board.footprint(s1).pad("1")
+        pad2 = board.footprint(s2).pad("1")
+        pad1.net, pad2.net = pad2.net, pad1.net
 
     _swap_columns("SW1", "SW2")
     _swap_columns("SW3", "SW4")
 
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
     with open(get_2x2_layout_path(request), "r") as f:
         layout = json.load(f)
         keyboard = get_keyboard(layout)
@@ -608,22 +507,18 @@ def test_switch_iterator_via_annotation_mode(request, labels) -> None:
     decal.decal = True
     keyboard.keys.append(decal)
     keyboard = MatrixAnnotatedKeyboard(meta=keyboard.meta, keys=keyboard.keys)
-    iterator = MatrixAnnotatedKeyboardSwitchIterator(keyboard, key_matrix)
     expected_order = ["2", "1", "4", "3"]
-    expected_keys = iter(keyboard.keys)
-    expected_footprints = iter([f"SW{i}" for i in expected_order])
-    count = 0
-    for key, footprint in iterator:
-        count += 1
-        assert key == next(expected_keys)
-        assert footprint.GetReference() == next(expected_footprints)
-    assert count == 4
-    assert_iterator_end(iterator)
+    assert_switch_iterator(
+        board,
+        MatrixAnnotatedKeyboardSwitchIterator,
+        keyboard,
+        keyboard.keys,
+        [f"SW{i}" for i in expected_order],
+    )
 
 
 def test_placer_board_without_matching_switches(request) -> None:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("MX{}", PositionOption.DEFAULT, ZERO_POSITION, "")
     diode_info = ElementInfo("D{}", PositionOption.DEFAULT, DEFAULT_DIODE_POSITION, "")
     layout_path = get_2x2_layout_path(request)
@@ -631,7 +526,7 @@ def test_placer_board_without_matching_switches(request) -> None:
     with pytest.raises(
         PluginError, match=r"No switch footprints found using 'MX{}' annotation format"
     ):
-        key_placer.run(layout_path, key_info, diode_info, True)
+        run_key_placer(board, layout_path, key_info, diode_info, True)
 
 
 def test_placing_additional_elements(tmpdir, request) -> None:
@@ -639,7 +534,6 @@ def test_placing_additional_elements(tmpdir, request) -> None:
     for each 'additional element'
     """
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("D{}", PositionOption.DEFAULT, DEFAULT_DIODE_POSITION, "")
     additional_elements = [ElementInfo("LED{}", PositionOption.RELATIVE, None, "")]
@@ -648,28 +542,27 @@ def test_placing_additional_elements(tmpdir, request) -> None:
     for i in range(1, 5):
         led = add_led_footprint(board, request, i)
         if i % 2 == 0:
-            set_side(led, Side.BACK)
-        set_rotation(led, 10 * (i - 1))
+            led.side = Side.BACK
+        led.orientation = 10 * (i - 1)
 
-    sw1 = get_footprint(board, "SW1")
-    led1 = get_footprint(board, "LED1")
+    position_offset = point_mm(0, 5)
+    board.footprint("LED1").position = board.footprint("SW1").position + position_offset
 
-    position_offset = pcbnew.VECTOR2I_MM(0, 5)
-    set_position(led1, get_position(sw1) + position_offset)
-
-    key_placer.run(layout_path, key_info, diode_info, True, True, additional_elements)
+    run_key_placer(
+        board, layout_path, key_info, diode_info, True, True, additional_elements
+    )
 
     save_and_render(board, tmpdir, request)
 
     assert_2x2_layout_switches(board, (19.05, 19.05))
 
-    switches = [get_footprint(board, f"SW{i}") for i in range(1, 5)]
-    leds = [get_footprint(board, f"LED{i}") for i in range(1, 5)]
+    switches = [board.footprint(f"SW{i}") for i in range(1, 5)]
+    leds = [board.footprint(f"LED{i}") for i in range(1, 5)]
     for switch, led in zip(switches, leds):
-        assert get_position(led) == get_position(switch) + position_offset
+        assert led.position == switch.position + position_offset
         # because reference LED1 is on front side and rotated by 0 degrees:
-        assert get_side(led) == Side.FRONT
-        assert get_orientation(led) == 0
+        assert led.side == Side.FRONT
+        assert led.orientation == 0
 
 
 def test_placing_additional_elements_for_alternative_keys(tmpdir, request) -> None:
@@ -679,51 +572,45 @@ def test_placing_additional_elements_for_alternative_keys(tmpdir, request) -> No
     can have different width stabilizers.
     This also tests for old bug where ST43 was placed next to SW43_1 instead of SW43.
     """
-    board = pcbnew.CreateEmptyBoard()
+    board = create_board()
     ref_values = ["0", "0_1", "0_2", "1"]  # first key with two alternatives
     for i in range(0, 4):
         switch = add_switch_footprint(board, request, ref_values[i])
         # skipping nets, would raise error message in log but tested operation should
         # succeed anyway
-        position_offset = pcbnew.VECTOR2I_MM(20 * i, 0)
-        set_position(switch, pcbnew.VECTOR2I_MM(0, 0) + position_offset)
+        switch.position = point_mm(20 * i, 0)
 
     destination = "0_2"
     # not using real stabilizer footprint but that's not important here
     # interested in resulting position
     stab = add_led_footprint(board, request, destination)
 
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("", PositionOption.DEFAULT, ZERO_POSITION, "")
     additional_elements = [
         ElementInfo("LED{}", PositionOption.CUSTOM, ZERO_POSITION, "")
     ]
 
-    key_placer.run("", key_info, diode_info, False, False, additional_elements)
+    run_key_placer(board, "", key_info, diode_info, False, False, additional_elements)
 
     save_and_render(board, tmpdir, request)
 
-    assert get_position(stab) == pcbnew.VECTOR2I_MM(
-        20 * ref_values.index(destination), 0
-    )
+    assert stab.position == point_mm(20 * ref_values.index(destination), 0)
 
 
 def test_placer_diode_from_preset_missing_path(request) -> None:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("D{}", PositionOption.PRESET, None, "")
     layout_path = get_2x2_layout_path(request)
 
     with pytest.raises(PluginError, match=r"Template path can't be empty"):
-        key_placer.run(layout_path, key_info, diode_info, True)
+        run_key_placer(board, layout_path, key_info, diode_info, True)
 
 
 def test_placer_diode_from_illegal_preset(tmpdir, request) -> None:
     template_path = f"{tmpdir}/template.kicad_pcb"
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("D{}", PositionOption.PRESET, None, template_path)
     layout_path = get_2x2_layout_path(request)
@@ -732,7 +619,7 @@ def test_placer_diode_from_illegal_preset(tmpdir, request) -> None:
     # having two switches in template file makes it illegal:
     add_switch_footprint(template, request, 2)
 
-    template.Save(template_path)
+    template.save(template_path)
 
     with pytest.raises(
         PluginError,
@@ -741,7 +628,7 @@ def test_placer_diode_from_illegal_preset(tmpdir, request) -> None:
             "Found 2 switches using 'SW{}' annotation format."
         ),
     ):
-        key_placer.run(layout_path, key_info, diode_info, True)
+        run_key_placer(board, layout_path, key_info, diode_info, True)
 
     save_and_render(board, tmpdir, request)
 
@@ -760,16 +647,13 @@ class TestPlacerNoDiodes:
                 board = get_board_for_2x2_direct_pin_example(request)
             else:
                 board = get_board_for_2x2_example(request)
-                netcodes_map = board.GetNetInfo().NetsByNetcode()
-
-                for f in board.GetFootprints():
-                    ref = f.GetReference()
+                for f in board.footprints:
+                    ref = f.reference
                     if ref.startswith("D"):
-                        board.RemoveNative(f)
+                        board.remove(f)
                     elif ref.startswith("SW"):
-                        sw_pad = f.FindPadByNumber("2")
                         if board_type == TestPlacerNoDiodes.BoardType.PIN_UNCONNECTED:
-                            sw_pad.SetNet(netcodes_map[0])
+                            f.pad("2").net = ""
 
             yield board
             save_and_render(board, tmpdir, request)
@@ -790,23 +674,22 @@ class TestPlacerNoDiodes:
         diode_info = ElementInfo("", PositionOption.DEFAULT, DEFAULT_DIODE_POSITION, "")
         layout_path = f"{request.fspath.dirname}/../examples/2x2/kle.json"
         with board(board_type) as board:
-            key_placer = KeyPlacer(board)
-            key_placer.run(
-                layout_path, key_info, diode_info, route_rows_and_columns=True
+            run_key_placer(
+                board, layout_path, key_info, diode_info, route_rows_and_columns=True
             )
 
         assert_2x2_layout_switches(board, (19.05, 19.05))
         if board_type == TestPlacerNoDiodes.BoardType.PIN_UNCONNECTED:
             # routing has been enabled, when one side of the switch has no net then matrix is invalid
             # and there is no tracks added
-            assert len(board.GetTracks()) == 0
+            assert len(board.tracks) == 0
         elif board_type == TestPlacerNoDiodes.BoardType.PIN_OLD_DIODE_NET:
             # but when second pin has valid net (even when diode does not exist anymore)
             # then COLUMN routing should succeed
-            assert len(board.GetTracks()) == 2
+            assert len(board.tracks) == 2
         elif board_type == TestPlacerNoDiodes.BoardType.REALISTIC_DIRECT_PIN:
             # each switch has unique net and shared GND (ground would be routed)
-            assert len(board.GetTracks()) == 3
+            assert len(board.tracks) == 3
 
     def _get_expected_error(self, board_type: TestPlacerNoDiodes.BoardType) -> str:
         if board_type == TestPlacerNoDiodes.BoardType.PIN_UNCONNECTED:
@@ -849,49 +732,35 @@ class TestPlacerNoDiodes:
         layout_path = f"{request.fspath.dirname}/../examples/2x2/kle-annotated.json"
 
         with board(board_type) as board:
-            key_placer = KeyPlacer(board)
-
             with pytest.raises(
                 PluginError, match=re.escape(self._get_expected_error(board_type))
             ):
-                key_placer.run(
-                    layout_path, key_info, diode_info, route_rows_and_columns=True
+                run_key_placer(
+                    board,
+                    layout_path,
+                    key_info,
+                    diode_info,
+                    route_rows_and_columns=True,
                 )
 
-        switches = [get_footprint(board, f"SW{i}") for i in range(1, 5)]
-        for sw in switches:
-            assert sw.GetPosition() == pcbnew.VECTOR2I(0, 0)
-        assert len(board.GetTracks()) == 0
+        for i in range(1, 5):
+            assert board.footprint(f"SW{i}").position == Point(0, 0)
+        assert len(board.tracks) == 0
 
 
 def get_board_with_column(
     request, keyboard: Keyboard, positions: List[Tuple[float, float]]
-) -> pcbnew.BOARD:
+) -> Board:
     assert len(keyboard.keys) == len(positions)
 
-    board = pcbnew.CreateEmptyBoard()
-
-    net_count = board.GetNetCount()
-
-    def _add_net(name: str, netcode: int) -> pcbnew.NETINFO_ITEM:
-        net = pcbnew.NETINFO_ITEM(board, name, netcode)
-        update_netinfo(board, net)
-        board.Add(net)
-        return net
-
-    column_net = _add_net("COL1", net_count)
-    row_nets = [_add_net(f"ROW{i}", net_count + i) for i in range(0, len(positions))]
-
+    board = create_board()
     for i, _ in enumerate(keyboard.keys):
         switch = add_switch_footprint(
             board, request, i + 1, footprint="SW_Cherry_MX_PCB_1.00u"
         )
-        for p in switch.Pads():
-            if p.GetNumber() == "1":
-                p.SetNet(column_net)
-            if p.GetNumber() == "2":
-                p.SetNet(row_nets[i])
-        set_position(switch, pcbnew.VECTOR2I_MM(*positions[i]))
+        switch.pad("1").net = "COL1"
+        switch.pad("2").net = f"ROW{i}"
+        switch.position = point_mm(*positions[i])
 
     return board
 
@@ -957,16 +826,14 @@ def test_column_routing(
 
     board = get_board_with_column(request, keyboard, positions)
 
-    key_matrix = KeyMatrix(board, "SW{}", "")
-
-    key_placer = KeyPlacer(board)
-    key_placer.route_rows_and_columns(key_matrix)
-    key_placer.remove_dangling_tracks()
+    with board.kbplacer() as kb:
+        key_placer = KeyPlacer(kb.board)
+        key_placer.route_rows_and_columns(KeyMatrix(kb.board, "SW{}", ""))
+        key_placer.remove_dangling_tracks()
 
     save_and_render(board, tmpdir, request)
 
-    added_tracks = board.Tracks()
-    assert len(added_tracks) == len(expected_tracks) - 1
+    assert len(board.tracks) == len(expected_tracks) - 1
 
     assert_board_tracks(expected_tracks, board)
 
@@ -1013,19 +880,18 @@ def test_column_routing_blocked_by_collision(
     board = get_board_with_column(request, keyboard, positions)
 
     blocker = add_diode_footprint(board, request, 99)
-    set_position(blocker, pcbnew.VECTOR2I_MM(*blocker_position))
-    set_rotation(blocker, blocker_rotation)
+    blocker.position = point_mm(*blocker_position)
+    blocker.orientation = blocker_rotation
     # Note: no Flip needed — routing uses F.Cu, same as D_SOD-323 default side.
 
-    key_matrix = KeyMatrix(board, "SW{}", "")
-    key_placer = KeyPlacer(board)
-    key_placer.route_rows_and_columns(key_matrix)
+    with board.kbplacer() as kb:
+        key_matrix = KeyMatrix(kb.board, "SW{}", "")
+        KeyPlacer(kb.board).route_rows_and_columns(key_matrix)
 
     save_and_render(board, tmpdir, request)
 
-    added_tracks = board.Tracks()
     # 8 tracks total in unblocked case; SW1-SW2 needs 2 segments -> 6 remain
-    assert len(added_tracks) == 6
+    assert len(board.tracks) == 6
 
     # SW1.pad1 (53340000, 35560000) and corner (53340000, 45085000) are absent;
     # all other track endpoints from the unblocked case are still present.
@@ -1043,47 +909,52 @@ def test_column_routing_blocked_by_collision(
 
 def test_switches_references_by_netname(request) -> None:
     board = get_board_for_2x2_example(request)
-    key_matrix = KeyMatrix(board, "SW{}", "D{}")
     nets_to_switches = {
         "ROW0": ["SW1", "SW2"],
         "ROW1": ["SW3", "SW4"],
         "COL0": ["SW1", "SW3"],
         "COL1": ["SW2", "SW4"],
     }
-    for k, v in nets_to_switches.items():
-        # this API is not used/tested elsewhere:
-        result = key_matrix.switches_references_by_netname(k)
-        assert sorted(result) == v
+    with board.kbplacer() as kb:
+        key_matrix = KeyMatrix(kb.board, "SW{}", "D{}")
+        for k, v in nets_to_switches.items():
+            # this API is not used/tested elsewhere:
+            result = key_matrix.switches_references_by_netname(k)
+            assert sorted(result) == v
 
 
-def _get_single_switch_board_and_matrix(request) -> Tuple[pcbnew.BOARD, KeyMatrix]:
-    board = pcbnew.CreateEmptyBoard()
-    add_switch_footprint(board, request, 1)
-    key_matrix = KeyMatrix(board, "SW{}", "")
-    return board, key_matrix
+def _get_single_switch_board(request) -> Tuple[Board, Footprint]:
+    board = create_board()
+    return board, add_switch_footprint(board, request, 1)
+
+
+def _place_switches(
+    board: Board, keyboard: Keyboard, elements=(), key_distance=(19.05, 19.05)
+) -> None:
+    key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
+    with board.kbplacer() as kb:
+        key_matrix = KeyMatrix(kb.board, "SW{}", "")
+        key_placer = KeyPlacer(kb.board)
+        key_placer.place_switches(keyboard, key_matrix, key_info, key_distance)
+        if elements:
+            key_placer.place_switch_elements(list(elements), key_matrix)
 
 
 @pytest.mark.parametrize("switch_rotation", [90, -90, 180])
 def test_switch_rotation_changes_orientation(tmpdir, request, switch_rotation) -> None:
     """A non-zero switch_rotation should rotate the switch around its own center."""
-    board, key_matrix = _get_single_switch_board_and_matrix(request)
-    sw = board.FindFootprintByReference("SW1")
+    board, sw = _get_single_switch_board(request)
 
     keyboard = parse_kle([["A"]])
     keyboard.keys[0].switchRotation = switch_rotation
-    key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
-
-    key_placer = KeyPlacer(board)
-    key_placer.place_switches(keyboard, key_matrix, key_info)
+    _place_switches(board, keyboard)
 
     save_and_render(board, tmpdir, request)
 
     def _normalize_angle(angle: float) -> float:
         return ((angle + 180) % 360) - 180
 
-    assert _normalize_angle(get_orientation(sw)) == _normalize_angle(
-        -1 * switch_rotation
-    )
+    assert _normalize_angle(sw.orientation) == _normalize_angle(-1 * switch_rotation)
 
 
 @pytest.mark.parametrize("switch_rotation", [0, 45])
@@ -1091,43 +962,35 @@ def test_switch_rotation_zero_or_unsupported_leaves_orientation_unchanged(
     request, switch_rotation
 ) -> None:
     """switch_rotation == 0 should not affect orientation (default behaviour)."""
-    board, key_matrix = _get_single_switch_board_and_matrix(request)
-    sw = board.FindFootprintByReference("SW1")
+    board, sw = _get_single_switch_board(request)
 
     keyboard = parse_kle([["A"]])
     keyboard.keys[0].switchRotation = switch_rotation
-    key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
+    _place_switches(board, keyboard)
 
-    key_placer = KeyPlacer(board)
-    key_placer.place_switches(keyboard, key_matrix, key_info)
-
-    assert get_orientation(sw) == 0
+    assert sw.orientation == 0
 
 
 def test_stab_rotation_applied_to_st_element_only(request) -> None:
     """stab_rotation rotates ST{} elements but leaves non-ST elements (LED{}) unchanged."""
-    board, key_matrix = _get_single_switch_board_and_matrix(request)
+    board, switch = _get_single_switch_board(request)
 
     # Add a stabilizer (ST1) and a non-stabilizer (LED1) to the board.
     # SW1 -> reference_value "1"-> ST{} looks for "ST1", LED{} looks for "LED1".
     stab = add_led_footprint(board, request, 1)
-    stab.SetReference("ST1")
+    stab.reference = "ST1"
     led = add_led_footprint(board, request, 1)  # reference = "LED1"
 
     keyboard = parse_kle([["A"]])
     keyboard.keys[0].stabRotation = 90
-    key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     stab_info = ElementInfo("ST{}", PositionOption.CUSTOM, ZERO_POSITION, "")
     led_info = ElementInfo("LED{}", PositionOption.CUSTOM, ZERO_POSITION, "")
-
-    key_placer = KeyPlacer(board)
-    key_placer.place_switches(keyboard, key_matrix, key_info)
-    key_placer.place_switch_elements([stab_info, led_info], key_matrix)
+    _place_switches(board, keyboard, [stab_info, led_info])
 
     # Stabilizer should have been rotated by stab_rotation.
-    assert get_orientation(stab) == -90
+    assert stab.orientation == -90
     # Non-stabilizer LED should be unaffected.
-    assert get_orientation(led) == 0
+    assert led.orientation == 0
 
 
 # Two rows
@@ -1141,19 +1004,14 @@ STEPPED_KEYS_LAYOUT = [
 
 
 def test_stepped_keys_switches_centered_on_raised_part(tmpdir, request) -> None:
-    board = pcbnew.CreateEmptyBoard()
+    board = create_board()
     for i in range(1, 5):
         add_switch_footprint(board, request, i)
-    key_matrix = KeyMatrix(board, "SW{}", "")
-    keyboard = parse_kle(STEPPED_KEYS_LAYOUT)
-    key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
-
-    key_placer = KeyPlacer(board)
-    key_placer.place_switches(keyboard, key_matrix, key_info, (19.05, 19.05))
+    _place_switches(board, parse_kle(STEPPED_KEYS_LAYOUT))
 
     save_and_render(board, tmpdir, request)
 
-    positions = [get_position(get_footprint(board, f"SW{i}")) for i in range(1, 5)]
+    positions = [board.footprint(f"SW{i}").position for i in range(1, 5)]
     assert positions[0][0] == positions[2][0]
     assert positions[1][0] == positions[3][0]
 
@@ -1174,7 +1032,7 @@ def _place_single_key_with_stab(
     dimensions/stabRotation are taken from `key`; `rotation_angle` applies a
     layout rotation about the key center (so the key rotates in place).
     """
-    board, key_matrix = _get_single_switch_board_and_matrix(request)
+    board, switch = _get_single_switch_board(request)
     stab = add_stabilizer_footprint(board, request, 1)  # reference = "ST1"
 
     keyboard = parse_kle([["A"]])
@@ -1188,29 +1046,24 @@ def _place_single_key_with_stab(
     keyboard.keys[0].rotation_x = keyboard.keys[0].x + key.width / 2
     keyboard.keys[0].rotation_y = keyboard.keys[0].y + key.height / 2
 
-    key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     stab_info = ElementInfo("ST{}", PositionOption.CUSTOM, ZERO_POSITION, "")
-
-    key_placer = KeyPlacer(board)
-    key_placer.place_switches(keyboard, key_matrix, key_info)
-    key_placer.place_switch_elements([stab_info], key_matrix)
+    _place_switches(board, keyboard, [stab_info])
 
     save_and_render(board, tmpdir, request)
 
-    switch = get_footprint(board, "SW1")
     return switch, stab
 
 
 def test_vertical_key_auto_rotates_stabilizer(tmpdir, request) -> None:
     """A taller-than-wide key auto-rotates its stabilizer 90 degrees (KiCad -90)."""
     _, stab = _place_single_key_with_stab(request, tmpdir, Key(width=1, height=2))
-    assert get_orientation(stab) == -90
+    assert stab.orientation == -90
 
 
 def test_wide_key_does_not_rotate_stabilizer(tmpdir, request) -> None:
     """A wider-than-tall key leaves the stabilizer in its default orientation."""
     _, stab = _place_single_key_with_stab(request, tmpdir, Key(width=2, height=1))
-    assert get_orientation(stab) == 0
+    assert stab.orientation == 0
 
 
 def test_iso_enter_auto_rotates_stabilizer(tmpdir, request) -> None:
@@ -1218,7 +1071,7 @@ def test_iso_enter_auto_rotates_stabilizer(tmpdir, request) -> None:
     _, stab = _place_single_key_with_stab(
         request, tmpdir, Key(width=1.25, height=2, width2=1.5, height2=1)
     )
-    assert get_orientation(stab) == -90
+    assert stab.orientation == -90
 
 
 def test_vertical_key_with_user_stab_rotation_composes(tmpdir, request) -> None:
@@ -1230,7 +1083,7 @@ def test_vertical_key_with_user_stab_rotation_composes(tmpdir, request) -> None:
     _, stab = _place_single_key_with_stab(
         request, tmpdir, Key(width=1, height=2), stab_rotation=90
     )
-    assert _normalize_angle(get_orientation(stab)) == _normalize_angle(180)
+    assert _normalize_angle(stab.orientation) == _normalize_angle(180)
 
 
 def test_rotated_key_stabilizer_follows_layout_rotation(tmpdir, request) -> None:
@@ -1242,10 +1095,8 @@ def test_rotated_key_stabilizer_follows_layout_rotation(tmpdir, request) -> None
     switch, stab = _place_single_key_with_stab(
         request, tmpdir, Key(width=2, height=1), rotation_angle=30
     )
-    assert _normalize_angle(get_orientation(switch)) == _normalize_angle(-30)
-    assert _normalize_angle(get_orientation(stab)) == _normalize_angle(
-        get_orientation(switch)
-    )
+    assert _normalize_angle(switch.orientation) == _normalize_angle(-30)
+    assert _normalize_angle(stab.orientation) == _normalize_angle(switch.orientation)
 
 
 def test_rotated_vertical_key_stabilizer_composes_with_layout_rotation(
@@ -1259,26 +1110,25 @@ def test_rotated_vertical_key_stabilizer_composes_with_layout_rotation(
     switch, stab = _place_single_key_with_stab(
         request, tmpdir, Key(width=1, height=2), rotation_angle=30
     )
-    assert _normalize_angle(get_orientation(switch)) == _normalize_angle(-30)
-    assert _normalize_angle(get_orientation(stab)) == _normalize_angle(
-        get_orientation(switch) - 90
+    assert _normalize_angle(switch.orientation) == _normalize_angle(-30)
+    assert _normalize_angle(stab.orientation) == _normalize_angle(
+        switch.orientation - 90
     )
-    assert _normalize_angle(get_orientation(stab)) == _normalize_angle(-120)
+    assert _normalize_angle(stab.orientation) == _normalize_angle(-120)
 
 
-def _encoder_shaft_center(encoder_footprint: pcbnew.FOOTPRINT) -> pcbnew.VECTOR2I:
+def _encoder_shaft_center(encoder_footprint: Footprint) -> Point:
     """Return world position of the encoder shaft center after placement/rotation."""
-    pos = get_position(encoder_footprint)
-    # get_orientation returns CCW-positive (KiCad convention); negate for CW-screen
+    # orientation is CCW-positive (KiCad convention); negate for CW-screen
     # so local footprint coords are correctly mapped to world coords.
     # CW screen-coords rotation: x' = x*cos - y*sin, y' = x*sin + y*cos
-    angle = -get_orientation(encoder_footprint)
+    angle = -encoder_footprint.orientation
     rad = math.radians(angle)
     sx, sy = ENCODER_SHAFT_CENTER_OFFSET
     # Round to 6 decimal places
     shaft_x = round(sx * math.cos(rad) - sy * math.sin(rad), 6)
     shaft_y = round(sx * math.sin(rad) + sy * math.cos(rad), 6)
-    return pos + pcbnew.VECTOR2I_MM(shaft_x, shaft_y)
+    return encoder_footprint.position + point_mm(shaft_x, shaft_y)
 
 
 @pytest.mark.skipif(KICAD_VERSION < (10, 0, 0), reason="Requires KiCad 10.0 or higher")
@@ -1291,22 +1141,27 @@ def test_encoder_position_simple(tmpdir, request) -> None:
     with open(regular_layout_path, "w") as f:
         json.dump([["", ""]], f)
 
-    board_regular = pcbnew.CreateEmptyBoard()
+    board_regular = create_board()
     add_switch_footprint(board_regular, request, 1)
     add_switch_footprint(board_regular, request, 2)
-    KeyPlacer(board_regular).run(
-        regular_layout_path, key_info, diode_info, key_distance=key_distance
+    run_key_placer(
+        board_regular,
+        regular_layout_path,
+        key_info,
+        diode_info,
+        key_distance=key_distance,
     )
-    reference_pos = get_position(get_footprint(board_regular, "SW2"))
+    reference_pos = board_regular.footprint("SW2").position
 
     encoder_layout_path = f"{tmpdir}/encoder.json"
     with open(encoder_layout_path, "w") as f:
         json.dump([["", {"sm": "rot_ec11"}, ""]], f)
 
-    board_encoder = pcbnew.CreateEmptyBoard()
+    board_encoder = create_board()
     add_switch_footprint(board_encoder, request, 1)
     add_switch_footprint(board_encoder, request, 2, footprint=ENCODER_FOOTPRINT)
-    KeyPlacer(board_encoder).run(
+    run_key_placer(
+        board_encoder,
         encoder_layout_path,
         key_info,
         diode_info,
@@ -1319,7 +1174,7 @@ def test_encoder_position_simple(tmpdir, request) -> None:
 
     save_and_render(board_encoder, tmpdir, request)
 
-    encoder_fp = get_footprint(board_encoder, "SW2")
+    encoder_fp = board_encoder.footprint("SW2")
     assert _encoder_shaft_center(encoder_fp) == reference_pos
 
 
@@ -1337,22 +1192,27 @@ def test_encoder_position_with_rotation(tmpdir, request) -> None:
     with open(regular_layout_path, "w") as f:
         json.dump(regular_layout, f)
 
-    board_regular = pcbnew.CreateEmptyBoard()
+    board_regular = create_board()
     add_switch_footprint(board_regular, request, 1)
     add_switch_footprint(board_regular, request, 2)
-    KeyPlacer(board_regular).run(
-        regular_layout_path, key_info, diode_info, key_distance=key_distance
+    run_key_placer(
+        board_regular,
+        regular_layout_path,
+        key_info,
+        diode_info,
+        key_distance=key_distance,
     )
-    reference_pos = get_position(get_footprint(board_regular, "SW2"))
+    reference_pos = board_regular.footprint("SW2").position
 
     encoder_layout_path = f"{tmpdir}/encoder.json"
     with open(encoder_layout_path, "w") as f:
         json.dump(encoder_layout, f)
 
-    board_encoder = pcbnew.CreateEmptyBoard()
+    board_encoder = create_board()
     add_switch_footprint(board_encoder, request, 1)
     add_switch_footprint(board_encoder, request, 2, footprint=ENCODER_FOOTPRINT)
-    KeyPlacer(board_encoder).run(
+    run_key_placer(
+        board_encoder,
         encoder_layout_path,
         key_info,
         diode_info,
@@ -1365,15 +1225,15 @@ def test_encoder_position_with_rotation(tmpdir, request) -> None:
 
     save_and_render(board_encoder, tmpdir, request)
 
-    encoder_fp = get_footprint(board_encoder, "SW2")
+    encoder_fp = board_encoder.footprint("SW2")
     assert _encoder_shaft_center(encoder_fp) == reference_pos
 
 
 def _preset_track(start, end, layer="F.Cu"):
     return {
         "type": "track",
-        "start": {"x_nm": pcbnew.FromMM(start[0]), "y_nm": pcbnew.FromMM(start[1])},
-        "end": {"x_nm": pcbnew.FromMM(end[0]), "y_nm": pcbnew.FromMM(end[1])},
+        "start": {"x_nm": from_mm(start[0]), "y_nm": from_mm(start[1])},
+        "end": {"x_nm": from_mm(end[0]), "y_nm": from_mm(end[1])},
         "width_nm": 250000,
         "layer": layer,
     }
@@ -1403,13 +1263,12 @@ def _write_preset(tmpdir, items, diodes=None) -> str:
     return path
 
 
-def _run_with_json_preset(request, path, layout=True, **kwargs) -> pcbnew.BOARD:
+def _run_with_json_preset(request, path, layout=True, **kwargs) -> Board:
     board = get_board_for_2x2_example(request)
-    key_placer = KeyPlacer(board)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("D{}", PositionOption.PRESET, None, path)
     layout_path = get_2x2_layout_path(request) if layout else ""
-    key_placer.run(layout_path, key_info, diode_info, True, **kwargs)
+    run_key_placer(board, layout_path, key_info, diode_info, True, **kwargs)
     return board
 
 
@@ -1421,12 +1280,11 @@ def test_placer_diode_from_json_preset(tmpdir, request, caplog) -> None:
     save_and_render(board, tmpdir, request)
 
     for i in range(1, 5):
-        switch = get_footprint(board, f"SW{i}")
-        diode = get_footprint(board, f"D{i}")
-        expected = get_position(switch) + pcbnew.VECTOR2I_MM(0, 5)
-        assert get_position(diode) == expected
-        assert get_side(diode) == Side.FRONT
-    assert len(board.GetTracks()) == 4 * len(PRESET_TRACKS)
+        switch = board.footprint(f"SW{i}")
+        diode = board.footprint(f"D{i}")
+        assert diode.position == switch.position + point_mm(0, 5)
+        assert diode.side == Side.FRONT
+    assert len(board.tracks) == 4 * len(PRESET_TRACKS)
     assert "did not connect" not in caplog.text
     assert "different nets" not in caplog.text
     assert "could not be placed" not in caplog.text
@@ -1438,25 +1296,21 @@ def test_placer_diode_from_tracks_only_json_preset(tmpdir, request, caplog) -> N
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_position = ElementPosition(0, 5, 0, Side.FRONT)
     diode_info = ElementInfo("D{}", PositionOption.CUSTOM, diode_position, "")
-    KeyPlacer(board).run(get_2x2_layout_path(request), key_info, diode_info)
+    run_key_placer(board, get_2x2_layout_path(request), key_info, diode_info)
     # Deliberately misplace D3 by 2mm, so the preset (which leaves diodes where
     # they are) can't connect SW3 with it. SW3 tracks end next to D3 pad instead
     # of in it, become dangling and get removed, both checks must report SW3:
-    d3 = get_footprint(board, "D3")
-    set_position(d3, get_position(d3) + pcbnew.VECTOR2I_MM(0, 2))
+    board.footprint("D3").move(point_mm(0, 2))
 
     path = _write_preset(tmpdir, PRESET_TRACKS)
     diode_info = ElementInfo("D{}", PositionOption.PRESET, None, path)
-    positions_before = {
-        f.GetReference(): get_position(f) for f in board.GetFootprints()
-    }
+    positions_before = {f.reference: f.position for f in board.footprints}
     with caplog.at_level(logging.WARNING):
-        KeyPlacer(board).run("", key_info, diode_info, True)
+        run_key_placer(board, "", key_info, diode_info, True)
     save_and_render(board, tmpdir, request)
 
     # nothing moved:
-    for f in board.GetFootprints():
-        assert get_position(f) == positions_before[f.GetReference()]
+    assert {f.reference: f.position for f in board.footprints} == positions_before
     assert "Diodes of switches SW3 are placed differently than diodes of SW1," in (
         caplog.text
     )
@@ -1465,19 +1319,20 @@ def test_placer_diode_from_tracks_only_json_preset(tmpdir, request, caplog) -> N
     assert "different nets" not in caplog.text
     assert "could not be placed" not in caplog.text
 
-    tracks = board.GetTracks()
+    tracks = board.tracks
     assert len(tracks) == 3 * len(PRESET_TRACKS)
-    assert {t.GetNetname() for t in tracks} == {
+    assert {t.net for t in tracks} == {
         "Net-D1-Pad2",
         "Net-D2-Pad2",
         "Net-D4-Pad2",
     }
     for i in [1, 2, 4]:
-        switch = get_footprint(board, f"SW{i}")
-        diode_pad = get_footprint(board, f"D{i}").FindPadByNumber("2")
-        ends = [point for t in tracks for point in (t.GetStart(), t.GetEnd())]
-        assert any(diode_pad.HitTest(p) for p in ends)
-        assert any(switch.FindPadByNumber("2").HitTest(p) for p in ends)
+        switch = board.footprint(f"SW{i}")
+        diode_pad = board.footprint(f"D{i}").pad("2")
+        switch_pad = switch.pad("2")
+        ends = [point for t in tracks for point in (t.start, t.end)]
+        assert any(diode_pad.contains(p) for p in ends)
+        assert any(switch_pad.contains(p) for p in ends)
 
 
 def test_placer_json_preset_rejects_back_side_switches(tmpdir, request) -> None:
@@ -1488,9 +1343,10 @@ def test_placer_json_preset_rejects_back_side_switches(tmpdir, request) -> None:
     diode_info = ElementInfo("D{}", PositionOption.PRESET, None, path)
 
     with pytest.raises(PluginError, match="support only front side switches"):
-        KeyPlacer(board).run(get_2x2_layout_path(request), key_info, diode_info, True)
+        run_key_placer(board, get_2x2_layout_path(request), key_info, diode_info, True)
 
 
+@requires_pcbnew("emulates `Duplicate()` of KiCad 6")
 def test_placer_json_preset_duplicates_with_same_uuid(
     tmpdir, request, caplog, monkeypatch
 ) -> None:
@@ -1498,10 +1354,12 @@ def test_placer_json_preset_duplicates_with_same_uuid(
     # a template element share it. Emulate that, connection checks must not rely
     # on UUIDs to tell placed elements apart:
     original = kbplacer.key_placer.duplicate_track
+    uuids = []
 
     def _duplicate_keeping_uuid(item):
         dup = original(item)
         dup.m_Uuid.Clone(item.m_Uuid)
+        uuids.append(dup.m_Uuid.AsString())
         return dup
 
     monkeypatch.setattr(kbplacer.key_placer, "duplicate_track", _duplicate_keeping_uuid)
@@ -1510,9 +1368,8 @@ def test_placer_json_preset_duplicates_with_same_uuid(
     with caplog.at_level(logging.WARNING):
         board = _run_with_json_preset(request, path)
 
-    uuids = {t.m_Uuid.AsString() for t in board.GetTracks()}
-    assert len(uuids) == len(PRESET_TRACKS)  # emulation works
-    assert len(board.GetTracks()) == 4 * len(PRESET_TRACKS)
+    assert len(uuids) > len(set(uuids))  # emulation works
+    assert len(board.tracks) == 4 * len(PRESET_TRACKS)
     assert "did not connect" not in caplog.text
     assert "different nets" not in caplog.text
 
@@ -1569,10 +1426,10 @@ def test_placer_invalid_json_preset(tmpdir, request) -> None:
 def test_placer_kicad_pcb_preset_without_tracks(tmpdir, request) -> None:
     template_path = f"{tmpdir}/template.kicad_pcb"
     template, _, _ = get_board_with_one_switch(request, "SW_Cherry_MX_PCB_1.00u")
-    template.Save(template_path)
+    template.save(template_path)
 
     board = get_board_for_2x2_example(request)
     key_info = ElementInfo("SW{}", PositionOption.DEFAULT, ZERO_POSITION, "", 1)
     diode_info = ElementInfo("D{}", PositionOption.PRESET, None, template_path)
     with pytest.raises(PluginError, match="has no tracks"):
-        KeyPlacer(board).run(get_2x2_layout_path(request), key_info, diode_info, True)
+        run_key_placer(board, get_2x2_layout_path(request), key_info, diode_info, True)

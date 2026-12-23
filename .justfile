@@ -18,7 +18,7 @@ test version=default_version *args="":
 test-all:
     #!/usr/bin/env bash
     overall=0
-    for version in 6.0.11-lunar 7.0.6-lunar 7.0.11-mantic 8.0.9-jammy 9.0.9-noble 10.0.9-noble 10.0.9-resolute; do
+    for version in 6.0.11-lunar 7.0.6-lunar 7.0.11-mantic 8.0.9-jammy 9.0.9-noble 10.0.9-noble 10.0.9-resolute 11.0.0-rc1-resolute; do
         echo "=== KiCad $version ==="
         docker run --rm \
             -v "{{justfile_directory()}}:/workspace" -w /workspace \

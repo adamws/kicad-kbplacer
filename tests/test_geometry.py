@@ -17,7 +17,6 @@ import random
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
-import pcbnew
 import pytest
 
 from kbplacer import geometry as g
@@ -32,7 +31,8 @@ from kbplacer.geometry_backend import (
 )
 from kbplacer.swig_geometry import footprint_hull_points
 
-from .conftest import KICAD_VERSION, get_footprints_dir
+from .board_api import create_board
+from .conftest import KICAD_VERSION, get_footprints_dir, pcbnew, requires_pcbnew
 
 MM = 1_000_000
 
@@ -148,7 +148,8 @@ class TestGeometrySelection:
         assert isinstance(geometry_for(version), PythonGeometry)
 
     def test_board_modifier_uses_version_default(self) -> None:
-        modifier = BoardModifier(pcbnew.CreateEmptyBoard())
+        with create_board().kbplacer() as kb:
+            modifier = BoardModifier(kb.board)
         assert modifier.geometry is GEOMETRY
         expected = (
             PythonGeometry if KICAD_VERSION >= PYTHON_GEOMETRY_SINCE else KicadGeometry
@@ -158,9 +159,9 @@ class TestGeometrySelection:
 
 # --- shadow tests: KiCad (SWIG) against Python geometry -------------------------
 
-requires_python_geometry = pytest.mark.skipif(
-    KICAD_VERSION < PYTHON_GEOMETRY_SINCE,
-    reason="Python geometry is used from KiCad 10 only",
+requires_both_geometries = pytest.mark.skipif(
+    pcbnew is None or KICAD_VERSION < PYTHON_GEOMETRY_SINCE,
+    reason="Python geometry is used from KiCad 10, KiCad's own needs SWIG pcbnew",
 )
 KICAD = KicadGeometry()
 PYTHON = PythonGeometry()
@@ -256,7 +257,7 @@ def _assert_same_ring(
     assert best <= tolerance, (best, expected, actual)
 
 
-@requires_python_geometry
+@requires_both_geometries
 @pytest.mark.parametrize("seed", range(40))
 def test_outline_offset_matches_kicad(request, seed) -> None:
     rng = random.Random(seed)
@@ -280,12 +281,13 @@ def test_outline_offset_matches_kicad(request, seed) -> None:
             )
 
 
+@requires_pcbnew("compares with KiCad's geometry")
 @pytest.mark.parametrize("outline_delta", [1.5, 0, -1.5])
 @pytest.mark.parametrize(
     "geometry",
     [
         pytest.param(KICAD, id="kicad"),
-        pytest.param(PYTHON, id="python", marks=requires_python_geometry),
+        pytest.param(PYTHON, id="python", marks=requires_both_geometries),
     ],
 )
 def test_board_outline(request, geometry, outline_delta) -> None:
@@ -411,7 +413,7 @@ class _Disagreements:
             self.outside_band.append(f"{what}: swig={swig} python={python}")
 
 
-@requires_python_geometry
+@requires_both_geometries
 @pytest.mark.parametrize("seed", range(20))
 def test_collision_matches_kicad(request, seed) -> None:
     rng = random.Random(seed)
@@ -457,7 +459,7 @@ def test_collision_matches_kicad(request, seed) -> None:
     assert result.outside_band == []
 
 
-@requires_python_geometry
+@requires_both_geometries
 @pytest.mark.parametrize("seed", range(5))
 def test_track_collision_matches_kicad(seed) -> None:
     rng = random.Random(seed)

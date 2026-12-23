@@ -12,7 +12,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pcbnew
 import pytest
 
 from kbplacer.board_builder import BoardBuilder
@@ -24,8 +23,10 @@ from kbplacer.kle_serial import (
     parse_kle,
 )
 
+from .board_api import Board, Point, load_board, wrap_board
 from .conftest import (
     KICAD_VERSION,
+    communicate,
     filter_kiacd10_errs,
     get_footprints_dir,
     save_and_render,
@@ -61,25 +62,26 @@ def test_create_board(tmpdir, request, builder, input_callback) -> None:
     layout = Path(test_dir) / "data/via-layouts/crkbd.json"
 
     layout = input_callback(layout)
-    board = builder.create_board(layout)
+    board = wrap_board(builder.create_board(layout))
 
     # board builder only adds footprints and nets,
     # it does not do any placement or routing
-    for f in board.GetFootprints():
-        assert f.GetPosition() == pcbnew.VECTOR2I(0, 0)
-    assert len(board.GetTracks()) == 0
+    for f in board.footprints:
+        assert f.position == Point(0, 0)
+    assert len(board.tracks) == 0
 
     switch_annotation = "SW{}"
     diode_annotation = "D{}"
-    matrix = KeyMatrix(board, switch_annotation, diode_annotation)
-    assert len(matrix.matrix_rows()) == 8
-    assert len(matrix.matrix_columns()) == 6
+    with board.kbplacer() as kb:
+        matrix = KeyMatrix(kb.board, switch_annotation, diode_annotation)
+        assert len(matrix.matrix_rows()) == 8
+        assert len(matrix.matrix_columns()) == 6
 
-    # builder supports only one diode per switch
-    for reference, switch_footprint in matrix.switches_by_reference():
-        diodes = matrix.diodes_by_switch_reference(reference)
-        assert len(diodes) == 1
-        assert len(get_common_nets(switch_footprint, diodes[0])) == 1
+        # builder supports only one diode per switch
+        for reference, switch_footprint in matrix.switches_by_reference():
+            diodes = matrix.diodes_by_switch_reference(reference)
+            assert len(diodes) == 1
+            assert len(get_common_nets(switch_footprint, diodes[0])) == 1
 
     save_and_render(board, tmpdir, request)
 
@@ -95,24 +97,30 @@ def test_create_board_duplicated_pad_numbers(tmpdir, request) -> None:
         diode_footprint=f"{footprints_dir}:D_SOD-323",
     )
     layout = Path(request.fspath.dirname) / "data/via-layouts/crkbd.json"
-    board = builder.create_board(layout)
+    board = wrap_board(builder.create_board(layout))
 
-    matrix = KeyMatrix(board, "SW{}", "D{}")
-    for reference, switch in matrix.switches_by_reference():
-        (diode,) = matrix.diodes_by_switch_reference(reference)
+    with board.kbplacer() as kb:
+        matrix = KeyMatrix(kb.board, "SW{}", "D{}")
+        diode_references = {}
+        for reference, _ in matrix.switches_by_reference():
+            (diode,) = matrix.diodes_by_switch_reference(reference)
+            diode_references[reference] = kb.footprint(diode).reference
+    assert diode_references
+
+    for reference, diode_reference in diode_references.items():
         pads_by_number: dict = {}
-        for pad in switch.Pads():
-            pads_by_number.setdefault(pad.GetNumber(), []).append(pad)
+        for pad in board.footprint(reference).pads:
+            pads_by_number.setdefault(pad.number, []).append(pad)
         assert len(pads_by_number["1"]) == 3
         assert len(pads_by_number["2"]) == 4
 
-        column_nets = {p.GetNetname() for p in pads_by_number["1"]}
+        column_nets = {p.net for p in pads_by_number["1"]}
         assert len(column_nets) == 1
         assert column_nets.pop().startswith("COL")
 
-        diode_net = diode.FindPadByNumber("2").GetNetname()
-        assert {p.GetNetname() for p in pads_by_number["2"]} == {diode_net}
-        assert {p.GetPinFunction() for p in pads_by_number["2"]} == {"2"}
+        diode_net = board.footprint(diode_reference).pad("2").net
+        assert {p.net for p in pads_by_number["2"]} == {diode_net}
+        assert {p.pin_function for p in pads_by_number["2"]} == {"2"}
 
 
 def test_create_board_not_annotated_layout(request, builder) -> None:
@@ -154,16 +162,14 @@ def test_create_board_variable_width(tmpdir, request) -> None:
     layout = Path(test_dir).parent / "examples" / "3x2-sizes" / "kle-annotated.json"
     assert layout.exists()
 
-    board = builder.create_board(layout)
+    board = wrap_board(builder.create_board(layout))
 
     # Verify switches were created
-    switches = [
-        fp for fp in board.GetFootprints() if fp.GetReference().startswith("SW")
-    ]
+    switches = [fp for fp in board.footprints if fp.reference.startswith("SW")]
     assert len(switches) == 6  # 3 rows x 2 columns
 
     # Get switch footprint names
-    footprint_names = [str(fp.GetFPID().GetLibItemName()) for fp in switches]
+    footprint_names = [fp.name for fp in switches]
 
     # Verify different width footprints were loaded
     # Layout has: 4x 1.0u (default), 1x 1.5u, 1x 1.75u
@@ -200,24 +206,22 @@ def test_create_board_alternative_layout_loads_correct_footprint(
     )
     assert layout.exists()
 
-    board = builder.create_board(layout)
+    board = wrap_board(builder.create_board(layout))
 
     switches = {
-        fp.GetReference(): fp
-        for fp in board.GetFootprints()
-        if fp.GetReference().startswith("SW")
+        fp.reference: fp for fp in board.footprints if fp.reference.startswith("SW")
     }
 
     # SW3 is the default 1.0u key at (1,0); SW3a is the 2.0u alternative
     assert "SW3" in switches
     assert "SW3a" in switches
-    assert str(switches["SW3"].GetFPID().GetLibItemName()) == "SW_Cherry_MX_PCB_1.00u"
-    assert str(switches["SW3a"].GetFPID().GetLibItemName()) == "SW_Cherry_MX_PCB_2.00u"
+    assert switches["SW3"].name == "SW_Cherry_MX_PCB_1.00u"
+    assert switches["SW3a"].name == "SW_Cherry_MX_PCB_2.00u"
 
     # Alternative switch must share the same nets as the default
     for pad_number in ("1", "2"):
-        default_net = switches["SW3"].FindPadByNumber(pad_number).GetNet().GetNetname()
-        alt_net = switches["SW3a"].FindPadByNumber(pad_number).GetNet().GetNetname()
+        default_net = switches["SW3"].pad(pad_number).net
+        alt_net = switches["SW3a"].pad(pad_number).net
         assert (
             default_net == alt_net
         ), f"Pad {pad_number}: default net '{default_net}' != alternative net '{alt_net}'"
@@ -271,12 +275,10 @@ def test_create_board_encoder_default_switch_alternative(tmpdir, request) -> Non
     )
     keyboard = MatrixAnnotatedKeyboard(meta=keyboard.meta, keys=keyboard.keys)
 
-    board = builder.create_board(keyboard)
+    board = wrap_board(builder.create_board(keyboard))
 
     switches = {
-        fp.GetReference(): fp
-        for fp in board.GetFootprints()
-        if fp.GetReference().startswith("SW")
+        fp.reference: fp for fp in board.footprints if fp.reference.startswith("SW")
     }
     # SW1 is the default encoder at (0,0); SW1a is the plain switch alternative
     assert "SW1" in switches
@@ -285,17 +287,18 @@ def test_create_board_encoder_default_switch_alternative(tmpdir, request) -> Non
     # The alternative switch's matrix pads ('1'/'2') must inherit the encoder's
     # matrix nets ('S1'/'S2') and none of them may be left unconnected.
     for encoder_pad, switch_pad in (("S1", "1"), ("S2", "2")):
-        encoder_net = switches["SW1"].FindPadByNumber(encoder_pad).GetNet().GetNetname()
-        alt_net = switches["SW1a"].FindPadByNumber(switch_pad).GetNet().GetNetname()
+        encoder_net = switches["SW1"].pad(encoder_pad).net
+        alt_net = switches["SW1a"].pad(switch_pad).net
         assert alt_net != "", f"SW1a pad {switch_pad} left unconnected"
         assert (
             encoder_net == alt_net
         ), f"pad {switch_pad}: encoder net '{encoder_net}' != alternative net '{alt_net}'"
 
     # With both footprints correctly netted the matrix must be associable.
-    matrix = KeyMatrix(board, "SW{}", "D{}")
-    assert matrix.invalid_switches() == {}
-    assert matrix.is_matrix_ok()
+    with board.kbplacer() as kb:
+        matrix = KeyMatrix(kb.board, "SW{}", "D{}")
+        assert matrix.invalid_switches() == {}
+        assert matrix.is_matrix_ok()
 
     save_and_render(board, tmpdir, request)
 
@@ -311,29 +314,28 @@ def test_create_board_leading_zero_matrix_label(tmpdir, request, builder) -> Non
     keyboard = parse_kle([["0,00"], ["1,0"]])
     keyboard = MatrixAnnotatedKeyboard(meta=keyboard.meta, keys=keyboard.keys)
 
-    board = builder.create_board(keyboard)
+    board = wrap_board(builder.create_board(keyboard))
 
     switches = {
-        fp.GetReference(): fp
-        for fp in board.GetFootprints()
-        if fp.GetReference().startswith("SW")
+        fp.reference: fp for fp in board.footprints if fp.reference.startswith("SW")
     }
     assert set(switches) == {"SW1", "SW2"}
 
     # Both keys are in column 0; the leading-zero variant must collapse onto COL0
-    sw1_col_net = switches["SW1"].FindPadByNumber("1").GetNet().GetNetname()
-    sw2_col_net = switches["SW2"].FindPadByNumber("1").GetNet().GetNetname()
+    sw1_col_net = switches["SW1"].pad("1").net
+    sw2_col_net = switches["SW2"].pad("1").net
     assert sw1_col_net == "COL0"
     assert sw2_col_net == "COL0"
 
     # No phantom COL00 net is created
-    net_names = {str(n.GetNetname()) for n in board.GetNetInfo().NetsByName().values()}
+    net_names = {n.name for n in board.nets}
     assert "COL0" in net_names
     assert "COL00" not in net_names
 
     # The placement lookup (int-based) must resolve the leading-zero position
-    matrix = KeyMatrix(board, "SW{}", "D{}")
-    assert "SW1" in matrix.switches_references_by_coordinates(0, 0)
+    with board.kbplacer() as kb:
+        matrix = KeyMatrix(kb.board, "SW{}", "D{}")
+        assert "SW1" in matrix.switches_references_by_coordinates(0, 0)
 
 
 def test_create_board_diode_footprint_not_found(tmpdir, request) -> None:
@@ -374,25 +376,22 @@ def test_create_board_with_stabilizers(tmpdir, request) -> None:
         diode_footprint=diode_footprint,
         stabilizer_footprint=stabilizer_footprint,
     )
-    board = builder.create_board(layout)
+    board = wrap_board(builder.create_board(layout))
 
     # Verify switches and stabilizers were created
     switches = []
     stabilizers = []
-    for fp in board.GetFootprints():
-        if fp.GetReference().startswith("SW"):
+    for fp in board.footprints:
+        if fp.reference.startswith("SW"):
             switches.append(fp)
-        elif fp.GetReference().startswith("ST"):
+        elif fp.reference.startswith("ST"):
             stabilizers.append(fp)
 
     assert len(switches) == 76
     assert len(stabilizers) == 7
 
     # Get switch footprint names
-    footprint_names = [
-        str(fp.GetFPID().GetLibItemName())
-        for fp in itertools.chain(switches, stabilizers)
-    ]
+    footprint_names = [fp.name for fp in itertools.chain(switches, stabilizers)]
 
     assert footprint_names.count("SW_Cherry_MX_PCB_1.00u") == 76
     assert footprint_names.count("Stabilizer_Cherry_MX_2.00u") == 5
@@ -410,16 +409,14 @@ class TestStartIndex:
 
     LAYOUT = [["0,0", "0,1"], ["1,0", "1,1"]]
 
-    def _build(self, builder, **kwargs) -> pcbnew.BOARD:
+    def _build(self, builder, **kwargs) -> Board:
         keyboard = parse_kle(self.LAYOUT)
         keyboard = MatrixAnnotatedKeyboard(meta=keyboard.meta, keys=keyboard.keys)
-        return builder.create_board(keyboard, **kwargs)
+        return wrap_board(builder.create_board(keyboard, **kwargs))
 
     def _references(self, board, prefix):
         return sorted(
-            fp.GetReference()
-            for fp in board.GetFootprints()
-            if fp.GetReference().startswith(prefix)
+            fp.reference for fp in board.footprints if fp.reference.startswith(prefix)
         )
 
     def test_default_start_index(self, builder) -> None:
@@ -492,22 +489,18 @@ class TestStartIndexCli:
                 "--start-index": "5",
             },
         )
-        _, errs = p.communicate()
+        _, errs = communicate(p)
 
         if sys.platform != "darwin":
             assert filter_kiacd10_errs(errs) == ""
         assert p.returncode == 0
 
-        board = pcbnew.LoadBoard(str(pcb_file))
+        board = load_board(pcb_file)
         switch_refs = sorted(
-            fp.GetReference()
-            for fp in board.GetFootprints()
-            if fp.GetReference().startswith("SW")
+            fp.reference for fp in board.footprints if fp.reference.startswith("SW")
         )
         diode_refs = sorted(
-            fp.GetReference()
-            for fp in board.GetFootprints()
-            if fp.GetReference().startswith("D")
+            fp.reference for fp in board.footprints if fp.reference.startswith("D")
         )
         assert switch_refs == ["SW5", "SW6", "SW7", "SW8"]
         assert diode_refs == ["D5", "D6", "D7", "D8"]
@@ -539,21 +532,18 @@ class TestLedChainElements:
             **kwargs,
         )
 
-    def _build(self, builder, layout=None, **kwargs) -> pcbnew.BOARD:
+    def _build(self, builder, layout=None, **kwargs) -> Board:
         keyboard = parse_kle(self.LAYOUT if layout is None else layout)
         keyboard = MatrixAnnotatedKeyboard(meta=keyboard.meta, keys=keyboard.keys)
-        return builder.create_board(keyboard, **kwargs)
+        return wrap_board(builder.create_board(keyboard, **kwargs))
 
     def _references(self, board, prefix):
         return sorted(
-            fp.GetReference()
-            for fp in board.GetFootprints()
-            if fp.GetReference().startswith(prefix)
+            fp.reference for fp in board.footprints if fp.reference.startswith(prefix)
         )
 
     def _pad_net(self, board, ref, pad_number):
-        fp = next(f for f in board.GetFootprints() if f.GetReference() == ref)
-        return fp.FindPadByNumber(pad_number).GetNetname()
+        return board.footprint(ref).pad(pad_number).net
 
     def test_create_and_wire(self, tmpdir, request) -> None:
         builder = self._led_builder(tmpdir, request)
@@ -666,7 +656,7 @@ class TestLedChainElements:
             / "2x2-with-alternative-layout"
             / "via.json"
         )
-        board = builder.create_board(layout, create_leds=True)
+        board = wrap_board(builder.create_board(layout, create_leds=True))
 
         save_and_render(board, tmpdir, request)
 

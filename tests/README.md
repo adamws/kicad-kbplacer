@@ -9,6 +9,27 @@ docker run --rm -v $(pwd):$(pwd) -w $(pwd) admwscki/kicad-kbplacer-primary:10.0.
 
 or use [just](https://github.com/casey/just) `test` recipe.
 
+## KiCad API used by tests
+
+Tests prepare boards and check results with `tests/board_api`, which has two
+implementations of the same interface:
+
+- `swig`: the `pcbnew` module, used on KiCad 6-9 (and on Windows and macOS on KiCad 10)
+- `ipc`: the IPC API, used on KiCad 11, which has nothing else, and on KiCad 10 on Linux.
+  There is one KiCad for the whole test session: `kicad-cli api-server` on KiCad 11,
+  `pcbnew` in a virtual display on KiCad 10.
+
+`--board-api=swig` or `--board-api=ipc` overrides the choice. `test_board_api.py` checks
+that both do the same.
+
+kbplacer itself is called inside of `with board.kbplacer() as kb`, see any test of
+`test_edge_generator.py` for an example. Do not import `pcbnew` in tests. When a test is
+about `pcbnew` itself, mark it with `requires_pcbnew`.
+
+kbplacer still uses `pcbnew`, so on KiCad 11 tests which need it end as expected failures
+(xfail) in the place where it is used for the first time. The end of the test output shows
+how many of them are left and which part of kbplacer they wait for.
+
 ## Reference boards
 
 Example tests (`test_with_examples.py`) compare the produced board with a reference board

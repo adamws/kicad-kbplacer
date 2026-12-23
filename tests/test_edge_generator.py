@@ -6,15 +6,13 @@ from __future__ import annotations
 
 import logging
 from typing import List, Tuple
-from unittest.mock import MagicMock, patch
 
-import pcbnew
 import pytest
 
-from kbplacer.board_modifier import set_position
 from kbplacer.edge_generator import build_board_outline, convex_hull
 
-from .conftest import KICAD_VERSION, add_switch_footprint, add_track, save_and_render
+from .board_api import Board, Footprint, Layer, create_board, point_mm
+from .conftest import KICAD_VERSION, add_switch_footprint, save_and_render
 
 logger = logging.getLogger(__name__)
 
@@ -23,17 +21,13 @@ KEY_DISTANCE = 20
 
 def get_board_with_switch_array(
     request, count: int = 1
-) -> Tuple[pcbnew.BOARD, List[pcbnew.FOOTPRINT]]:
-    board = pcbnew.CreateEmptyBoard()
+) -> Tuple[Board, List[Footprint]]:
+    board = create_board()
 
-    position = pcbnew.VECTOR2I_MM(0, 0)
     switches = []
     for i in range(count):
         switch = add_switch_footprint(board, request, i + 1)
-
-        position = position + pcbnew.VECTOR2I_MM(KEY_DISTANCE, 0)
-        set_position(switch, position)
-
+        switch.position = point_mm(KEY_DISTANCE * (i + 1), 0)
         switches.append(switch)
 
     return board, switches
@@ -42,15 +36,16 @@ def get_board_with_switch_array(
 def test_edge_generator_around_switches(request, tmpdir) -> None:
     board, switches = get_board_with_switch_array(request, count=5)
 
-    area = board.GetBoardEdgesBoundingBox().GetArea()
-    assert area == 0
+    assert board.edges_bounding_box() is None
 
-    build_board_outline(board, 0, "SW{}")
+    with board.kbplacer() as kb:
+        build_board_outline(kb.board, 0, "SW{}")
 
-    bbox = board.GetBoardEdgesBoundingBox()
-    assert bbox.GetArea() != 0
+    bbox = board.edges_bounding_box()
+    assert bbox is not None
+    assert bbox.area != 0
     for s in switches:
-        assert bbox.Contains(s.GetPosition())
+        assert bbox.contains(s.position)
 
     save_and_render(board, tmpdir, request)
 
@@ -58,27 +53,23 @@ def test_edge_generator_around_switches(request, tmpdir) -> None:
 @pytest.mark.skipif(
     KICAD_VERSION < (7, 0, 0), reason="GetCurrentSelection API not available"
 )
-@patch("pcbnew.GetCurrentSelection")
-def test_edge_generator_around_selection(
-    mock_selection: MagicMock, request, tmpdir
-) -> None:
+def test_edge_generator_around_selection(request, tmpdir) -> None:
     board, switches = get_board_with_switch_array(request, count=5)
 
-    area = board.GetBoardEdgesBoundingBox().GetArea()
-    assert area == 0
+    assert board.edges_bounding_box() is None
 
     bounded = switches[0:2]
     not_bounded = switches[2:]
-    mock_selection.return_value = bounded
+    with board.kbplacer() as kb, kb.selection(bounded):
+        build_board_outline(kb.board, 0, "SW{}")
 
-    build_board_outline(board, 0, "SW{}")
-
-    bbox = board.GetBoardEdgesBoundingBox()
-    assert bbox.GetArea() != 0
+    bbox = board.edges_bounding_box()
+    assert bbox is not None
+    assert bbox.area != 0
     for s in bounded:
-        assert bbox.Contains(s.GetPosition())
+        assert bbox.contains(s.position)
     for s in not_bounded:
-        assert not bbox.Contains(s.GetPosition())
+        assert not bbox.contains(s.position)
 
     save_and_render(board, tmpdir, request)
 
@@ -86,28 +77,28 @@ def test_edge_generator_around_selection(
 @pytest.mark.skipif(
     KICAD_VERSION < (7, 0, 0), reason="GetCurrentSelection API not available"
 )
-@patch("pcbnew.GetCurrentSelection")
-def test_edge_generator_around_invalid_selection(
-    mock_selection: MagicMock, request
-) -> None:
+def test_edge_generator_around_invalid_selection(request) -> None:
     board, _ = get_board_with_switch_array(request, count=5)
 
-    track = add_track(
-        board, pcbnew.VECTOR2I_MM(0, 0), pcbnew.VECTOR2I_MM(10, 10), pcbnew.F_Cu
-    )
-    mock_selection.return_value = [track]
+    track = board.add_track(point_mm(0, 0), point_mm(10, 10), Layer.F_CU)
 
     # selection of wrong type and nothing match defined annotation, should raise exception
-    with pytest.raises(Exception, match="Footprints for generating board edge not set"):
-        build_board_outline(board, 0, "D{}")
+    with board.kbplacer() as kb, kb.selection([track]):
+        with pytest.raises(
+            Exception, match="Footprints for generating board edge not set"
+        ):
+            build_board_outline(kb.board, 0, "D{}")
 
 
 def test_edge_generator_around_empty_list(request) -> None:
     board, _ = get_board_with_switch_array(request, count=5)
 
     # nothing selected and nothing match defined annotation, should raise exception
-    with pytest.raises(Exception, match="Footprints for generating board edge not set"):
-        build_board_outline(board, 0, "D{}")
+    with board.kbplacer() as kb:
+        with pytest.raises(
+            Exception, match="Footprints for generating board edge not set"
+        ):
+            build_board_outline(kb.board, 0, "D{}")
 
 
 class TestConvexHull:

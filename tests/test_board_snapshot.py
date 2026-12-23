@@ -9,11 +9,10 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-import pcbnew
 import pytest
 
 from .board_snapshot import compare_snapshots, snapshot_board
-from .conftest import KICAD_VERSION
+from .conftest import KICAD_VERSION, pcbnew, requires_pcbnew
 
 DATA = Path(__file__).parent / "data/board-snapshot"
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -100,6 +99,7 @@ def _ignore_nets_assigned_on_load(swig: dict, parsed: dict) -> None:
             t[2] = ""
 
 
+@requires_pcbnew("compares with it")
 @pytest.mark.parametrize("path", OLD_FORMAT_BOARDS, ids=_ids(OLD_FORMAT_BOARDS))
 def test_snapshot_matches_pcbnew_old_format(path) -> None:
     swig, parsed = swig_snapshot(path), snapshot_board(path)
@@ -107,6 +107,7 @@ def test_snapshot_matches_pcbnew_old_format(path) -> None:
     assert compare_snapshots(swig, parsed) == []
 
 
+@requires_pcbnew("compares with it")
 @pytest.mark.skipif(KICAD_VERSION < (10, 0, 0), reason="KiCad 10 file format")
 @pytest.mark.parametrize("path", KICAD10_BOARDS, ids=_ids(KICAD10_BOARDS))
 def test_snapshot_matches_pcbnew_kicad10_format(path) -> None:
