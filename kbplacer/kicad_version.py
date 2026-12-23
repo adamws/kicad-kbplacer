@@ -18,11 +18,9 @@ import sys
 from pathlib import Path
 from typing import Tuple
 
-logger = logging.getLogger(__name__)
+from .defaults import IPC_SINCE
 
-# KiCad 11 (10.99 are its development builds) has no SWIG `pcbnew` module, the IPC
-# API is the only one. Older versions keep using SWIG.
-IPC_SINCE = (10, 99, 0)
+logger = logging.getLogger(__name__)
 
 
 def find_kicad_cli() -> str:

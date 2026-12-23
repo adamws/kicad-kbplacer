@@ -6,3 +6,7 @@ from .element_position import ElementPosition, Side
 
 DEFAULT_DIODE_POSITION = ElementPosition(5.08, 4.0, 90.0, Side.BACK)
 ZERO_POSITION = ElementPosition(0, 0, 0, Side.FRONT)
+
+# KiCad 11 (10.99 are its development builds) has no SWIG `pcbnew` module, the IPC
+# API is the only one. Older versions keep using SWIG.
+IPC_SINCE = (10, 99, 0)

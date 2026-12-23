@@ -22,6 +22,7 @@ from wx.lib.embeddedimage import PyEmbeddedImage
 from .defaults import DEFAULT_DIODE_POSITION, ZERO_POSITION
 from .element_position import ElementInfo, ElementPosition, PositionOption, Side
 from .help_dialog import HelpDialog
+from .ipc_connection import ConnectionState, ConnectionStatus, KicadConnection
 from .kle_serial import (
     KLE_NG_SHARE_PREFIX,
     get_explicit_spacing_from_file,
@@ -789,13 +790,131 @@ class ElementSettingsWidget(wx.Panel):
         self.position_widget.Disable()
 
 
+class ConnectionWidget(wx.Panel):
+    """Shows if KiCad answers over the IPC API and allows to choose another one"""
+
+    GREEN = wx.Colour(46, 158, 68)
+    ORANGE = wx.Colour(224, 138, 0)
+    RED = wx.Colour(208, 59, 59)
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        connection: KicadConnection,
+        translate: Callable[[str], str],
+        on_change: Callable[[bool], None],
+    ) -> None:
+        """Calls `on_change` with information if there is a board to work with"""
+        super(ConnectionWidget, self).__init__(parent)
+        self._ = translate
+        self.__connection = connection
+        self.__on_change = on_change
+
+        label = wx.StaticText(self, -1, self._("KiCad connection:"))
+        self.__address = wx.ComboBox(
+            self,
+            value=connection.address,
+            choices=[connection.address],
+            style=wx.CB_DROPDOWN | wx.TE_PROCESS_ENTER,
+        )
+        self.__address.SetToolTip(
+            self._(
+                "Socket of KiCad API. Select another one when more than one KiCad is running"
+            )
+        )
+        self.__address.SetMinSize((260, -1))
+        for event in [wx.EVT_COMBOBOX, wx.EVT_TEXT_ENTER, wx.EVT_KILL_FOCUS]:
+            self.__address.Bind(event, self.__on_address)
+
+        self.__indicator = wx.StaticText(self, -1, "\N{BLACK CIRCLE}")
+        # name of the board can have any length, it must not resize the dialog
+        self.__text = wx.StaticText(
+            self, -1, "", style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE
+        )
+
+        sizer = wx.BoxSizer(wx.HORIZONTAL)
+        sizer.Add(label, 0, wx.LEFT | wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 5)
+        sizer.Add(self.__address, 1, wx.LEFT | wx.RIGHT, 5)
+        sizer.Add(self.__indicator, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 5)
+        sizer.Add(self.__text, 1, wx.LEFT | wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 5)
+        self.SetSizer(sizer)
+
+        self.__status = ConnectionStatus(connection.address, ConnectionState.CONNECTING)
+
+    def start(self) -> None:
+        self.__show_status()
+        self.__connection.watch(
+            lambda *args: wx.CallAfter(self.__on_status, *args),
+        )
+
+    def __on_address(self, event: wx.Event) -> None:
+        event.Skip()
+        address = self.__address.GetValue().strip()
+        if not address or address == self.__connection.address:
+            return
+        self.__connection.select(address)
+        self.__status = ConnectionStatus(
+            self.__connection.address, ConnectionState.CONNECTING
+        )
+        self.__show_status()
+
+    def __on_status(self, status: ConnectionStatus, addresses: List[str]) -> None:
+        # both can happen before this delayed call: closed window, another KiCad selected
+        if not self or status.address != self.__connection.address:
+            return
+        self.__update_choices(addresses)
+        if status != self.__status:
+            self.__status = status
+            self.__show_status()
+
+    def __update_choices(self, addresses: List[str]) -> None:
+        if self.__connection.address not in addresses:
+            addresses = [self.__connection.address, *addresses]
+        if addresses != self.__address.GetStrings():
+            # it clears the text, which may be just edited
+            value = self.__address.GetValue()
+            position = self.__address.GetInsertionPoint()
+            self.__address.Set(addresses)
+            self.__address.ChangeValue(value)
+            self.__address.SetInsertionPoint(position)
+
+    def __show_status(self) -> None:
+        status = self.__status
+        kicad = f"KiCad {status.version}"
+        colour, text = {
+            ConnectionState.CONNECTING: (self.ORANGE, self._("Connecting...")),
+            ConnectionState.READY: (
+                self.GREEN,
+                f"{kicad}, {os.path.basename(status.board_path)}",
+            ),
+            ConnectionState.NO_BOARD: (
+                self.ORANGE,
+                f"{kicad}, " + self._("no saved board is open"),
+            ),
+            ConnectionState.BUSY: (self.ORANGE, self._("KiCad is busy")),
+            ConnectionState.UNSUPPORTED: (
+                self.RED,
+                f"{kicad} " + self._("is not supported, use its own plugin button"),
+            ),
+            ConnectionState.DISCONNECTED: (self.RED, self._("Not connected")),
+        }[status.state]
+        self.__indicator.SetForegroundColour(colour)
+        self.__indicator.Refresh()
+        self.__text.SetLabelText(text)
+        self.__text.SetToolTip(status.board_path or text)
+        logger.info(f"Connection with {status.address}: {text}")
+        self.__on_change(status.state == ConnectionState.READY)
+
+
 class KbplacerDialog(wx.Dialog):
     def __init__(
         self,
         parent: Optional[wx.Window],
         title: str,
         initial_state: WindowState = WindowState(),
+        connection: Optional[KicadConnection] = None,
     ) -> None:
+        """`connection` is only for the plugin which uses the IPC API"""
         style = wx.DEFAULT_DIALOG_STYLE
         super(KbplacerDialog, self).__init__(parent, -1, title, style=style)
 
@@ -827,6 +946,7 @@ class KbplacerDialog(wx.Dialog):
             generate_outline=initial_state.generate_outline,
             outline_delta=initial_state.outline_delta,
             layout_offset=initial_state.layout_offset,
+            connection=connection,
         )
 
         buttons_section = self.get_buttons_section()
@@ -847,6 +967,13 @@ class KbplacerDialog(wx.Dialog):
         box.Add(buttons, 0, wx.EXPAND | wx.ALL, 5)
 
         self.SetSizerAndFit(box)
+
+        if self.__connection_widget:
+            self.__connection_widget.start()
+
+    def __enable_ok(self, enable: bool) -> None:
+        if ok_button := wx.FindWindowById(wx.ID_OK, self):
+            ok_button.Enable(enable)
 
     def get_switch_section(
         self,
@@ -1098,6 +1225,7 @@ class KbplacerDialog(wx.Dialog):
         generate_outline: bool = False,
         outline_delta: float = 0.0,
         layout_offset: Optional[Tuple[float, float]] = None,
+        connection: Optional[KicadConnection] = None,
     ) -> wx.Sizer:
         row_and_columns_tracks_checkbox = wx.CheckBox(
             self, label=self._("Route rows and columns")
@@ -1193,6 +1321,15 @@ class KbplacerDialog(wx.Dialog):
         sizer = wx.StaticBoxSizer(box, wx.VERTICAL)
         sizer.Add(row1, 0, wx.EXPAND | wx.ALL, 5)
         sizer.Add(row2, 0, wx.EXPAND | wx.ALL, 5)
+
+        self.__connection_widget: Optional[ConnectionWidget] = None
+        if connection:
+            # nothing can be done without a board so do not allow to accept and lose
+            # the settings
+            self.__connection_widget = ConnectionWidget(
+                self, connection, self._, self.__enable_ok
+            )
+            sizer.Add(self.__connection_widget, 0, wx.EXPAND | wx.ALL, 5)
 
         self.__rows_and_columns_tracks_checkbox = row_and_columns_tracks_checkbox
         self.__template_picker = template_picker

@@ -2,17 +2,21 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Runs the plugin of KiCad >= 11 as KiCad does: as a process connected to its window"""
+"""Runs the plugin of KiCad >= 11 as KiCad does: as a process connected to its window,
+and without KiCad, when it must find the window on its own"""
 
 import json
+import re
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from .board_api import HEADLESS_SINCE
+from kbplacer.defaults import IPC_SINCE
+
 from .board_snapshot import snapshot_board
 from .conftest import KICAD_VERSION
 
@@ -21,24 +25,51 @@ pytestmark = pytest.mark.skipif(
     reason="Needs KiCad with IPC API in a virtual display",
 )
 requires_supported = pytest.mark.skipif(
-    KICAD_VERSION < HEADLESS_SINCE, reason="Older KiCads use the SWIG plugin"
+    KICAD_VERSION < IPC_SINCE, reason="Older KiCads use the SWIG plugin"
 )
 
 ROOT = Path(__file__).parents[1]
 
 # Same as `python ENTRYPOINT` but dialogs are closed as soon as they show
 RUN_PLUGIN = """
-import pathlib, runpy, sys, wx
+import os, pathlib, runpy, sys, wx
 entrypoint = sys.argv[1]
 sys.path[0] = str(pathlib.Path(entrypoint).parent)
 def accept(dialog):
     print(dialog.GetTitle())
+    if dialog.GetTitle() == "kbplacer":
+        wait_for_connection(dialog)
     for child in dialog.GetChildren():
         if isinstance(child, wx.TextCtrl) and "error" in dialog.GetTitle():
             print(child.GetValue())
     return wx.ID_OK
+def find(window, kind):
+    return next(i for i in window.GetChildren() if type(i).__name__ == kind)
+def wait_for_connection(dialog):
+    # only the first status which is not temporary
+    widget = find(dialog, "ConnectionWidget")
+    ok = wx.FindWindowById(wx.ID_OK, dialog)
+    if len(sys.argv) > 2:
+        address = find(widget, "ComboBox")
+        address.SetValue(sys.argv[2])
+        address.ProcessWindowEvent(
+            wx.CommandEvent(wx.EVT_TEXT_ENTER.typeId, address.GetId())
+        )
+        assert not ok.IsEnabled()
+    text = widget.GetChildren()[-1]
+    loop = wx.GUIEventLoop()
+    with wx.EventLoopActivator(loop):
+        while text.GetLabel() == "Connecting...":
+            loop.Dispatch()
+    print(text.GetLabel(), "OK" if ok.IsEnabled() else "blocked")
+    if not ok.IsEnabled():
+        sys.exit()
 wx.Dialog.ShowModal = accept
 wx.MessageBox = lambda message, *args: print(message)
+if "FAKE_KICAD_VERSION" in os.environ:
+    from kipy.kicad import KiCad, KiCadVersion
+    version = KiCadVersion.from_git_describe(os.environ["FAKE_KICAD_VERSION"])
+    KiCad.get_version = lambda self: version
 runpy.run_path(entrypoint, run_name="__main__")
 """
 
@@ -64,18 +95,33 @@ def kicad(tmp_path):
     server.close()
 
 
-def run_plugin(kicad, entrypoint) -> str:
+def run_plugin(kicad, entrypoint, *args, env=None, cwd=None) -> str:
     result = subprocess.run(
-        [sys.executable, "-c", RUN_PLUGIN, str(entrypoint)],
-        env=kicad.environment,
+        [sys.executable, "-c", RUN_PLUGIN, str(entrypoint), *args],
+        env=kicad.environment if env is None else env,
+        cwd=cwd,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=60,
     )
-    # KiCad shows it as an error
-    assert result.stderr == ""
+    assert result.returncode == 0, result.stderr
+    if env is None:
+        # KiCad shows it as an error
+        assert result.stderr == ""
     return result.stdout
+
+
+@pytest.fixture()
+def standalone(kicad, tmp_path):
+    """Arguments for the plugin which was not started by KiCad"""
+    open_board(kicad, {})
+    directory = tmp_path / "standalone"
+    directory.mkdir()
+    missing = f"ipc://{directory / 'missing.sock'}"
+    env = {**kicad.environment, "KICAD_API_SOCKET": missing}
+    del env["KICAD_API_TOKEN"]
+    return {"env": env, "cwd": directory}
 
 
 def open_board(kicad, state):
@@ -105,7 +151,9 @@ def test_plugin_changes_open_board(kicad, entrypoint, tmp_path) -> None:
     state = open_board(kicad, state)
 
     before = {i.id.value for i in kicad.board.get_footprints()}
-    assert run_plugin(kicad, entrypoint).splitlines() == ["kbplacer"]
+    title, connection = run_plugin(kicad, entrypoint).splitlines()
+    assert title == "kbplacer"
+    assert re.fullmatch(r"KiCad [0-9.]+, board.kicad_pcb OK", connection)
     assert {i.id.value for i in kicad.board.get_footprints()} == before
 
     result = tmp_path / "result.kicad_pcb"
@@ -123,12 +171,71 @@ def test_plugin_changes_open_board(kicad, entrypoint, tmp_path) -> None:
 @requires_supported
 def test_plugin_shows_errors(kicad, entrypoint) -> None:
     open_board(kicad, {"layout_path": "missing.json"})
-    title, error, message = run_plugin(kicad, entrypoint).splitlines()[:3]
+    title, _, error, message = run_plugin(kicad, entrypoint).splitlines()[:4]
     assert (title, error) == ("kbplacer", "kbplacer error")
     assert "missing.json" in message
 
 
-@pytest.mark.skipif(KICAD_VERSION >= HEADLESS_SINCE, reason="KiCad is supported")
 def test_plugin_refuses_older_kicad(kicad, entrypoint) -> None:
     open_board(kicad, {})
-    assert "only with KiCad 11" in run_plugin(kicad, entrypoint)
+    env = {**kicad.environment, "FAKE_KICAD_VERSION": "9.0.9"}
+    assert "only with KiCad 11" in run_plugin(kicad, entrypoint, env=env)
+
+
+def test_standalone_without_kicad(kicad, entrypoint, standalone) -> None:
+    output = run_plugin(kicad, entrypoint, **standalone)
+    assert output.splitlines() == ["kbplacer", "Not connected blocked"]
+
+
+@requires_supported
+def test_standalone_with_selected_kicad(kicad, entrypoint, standalone) -> None:
+    from kbplacer.kbplacer_dialog import (  # noqa: PLC0415
+        WindowState,
+        load_window_state_from_log,
+    )
+
+    directory = Path(kicad.board.document.project.path)
+    (directory / "kbplacer.log").unlink()
+    state = json.loads(str(WindowState()))
+    state["layout_path"] = str(ROOT / "examples/2x2/kle.json")
+    (standalone["cwd"] / "kbplacer.log").write_text(f"GUI state: {json.dumps(state)}")
+
+    assert not kicad.board.get_tracks()
+    output = run_plugin(
+        kicad, entrypoint, kicad.environment["KICAD_API_SOCKET"], **standalone
+    )
+    assert "board.kicad_pcb OK" in output
+    assert "error" not in output
+    assert kicad.board.get_tracks()
+    # next to the board, where it is looked for when started from KiCad
+    log = load_window_state_from_log(str(directory / "kbplacer.log"))
+    assert log == WindowState.from_dict(state)
+
+
+def test_standalone_refuses_older_kicad(kicad, entrypoint, standalone) -> None:
+    standalone["env"]["FAKE_KICAD_VERSION"] = "9.0.9"
+    output = run_plugin(
+        kicad, entrypoint, kicad.environment["KICAD_API_SOCKET"], **standalone
+    )
+    assert "is not supported" in output
+    assert "blocked" in output
+
+
+def test_find_running_kicads(kicad, tmp_path, monkeypatch) -> None:
+    from kbplacer import ipc_connection  # noqa: PLC0415
+
+    open_board(kicad, {})
+    address = kicad.environment["KICAD_API_SOCKET"][len("ipc://") :]
+    # what is left by a crashed KiCad
+    directory = tmp_path / "kicad"
+    directory.mkdir()
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(str(directory / "api.sock"))
+    monkeypatch.setattr(
+        ipc_connection,
+        "_socket_directories",
+        lambda: [directory, Path(address).parent],
+    )
+    addresses = ipc_connection.find_addresses()
+    assert address in addresses
+    assert str(directory / "api.sock") not in addresses

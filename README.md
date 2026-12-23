@@ -106,6 +106,19 @@ toolbar when it is done. On Linux these must be installed in the system:
 > On KiCad 11 custom rules (`.kicad_dru` file) are not used when checking clearance of tracks, only
 > board constraints, netclasses and clearances defined in footprints and pads.
 
+The `KiCad connection` row in `Other settings` shows if the plugin is connected with KiCad and which board
+is open there. When more than one KiCad is running, another one can be selected. `OK` is available only
+when there is a board to work with.
+
+The plugin does not have to be started from KiCad. When `kbplacer` is [installed as python package](#as-python-package)
+with `pip install kbplacer[ipc]`, and `wxPython` is available, start it with:
+
+```shell
+python -m kbplacer.ipc_plugin_action
+```
+
+It connects to KiCad which is already running or waits until it is started. KiCad API must be enabled.
+
 For development activities, build the package with `hatch build --target kicad-package` (requires
 [hatch](https://hatch.pypa.io) and `msgfmt` from `gettext`) and unpack `plugins` directory from the
 created `dist/kbplacer-*.zip` as a new directory in KiCad's plugin directory, for example

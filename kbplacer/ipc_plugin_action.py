@@ -3,16 +3,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Plugin for KiCad >= 11, which starts it in a new process and gives it access to the IPC
-API with environment variables"""
+API with environment variables.
+
+It can be also started without KiCad (`python -m kbplacer.ipc_plugin_action`), then it
+connects to KiCad which is already running or waits for it.
+"""
 
 from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 import wx
 from kipy import KiCad
+
+from .ipc_connection import TOKEN_VARIABLE, ConnectionState, KicadConnection
 
 APP_NAME = "kbplacer"
 
@@ -30,46 +37,69 @@ def _prefer_running_kicad() -> None:
     os.environ["PATH"] = os.pathsep.join([directory, os.environ.get("PATH", "")])
 
 
-def _is_supported() -> bool:
-    """KiCad 9 and 10 show the button of this plugin too when their API is enabled, next to
-    the button of the SWIG plugin. `plugin.json` can't tell which version is required.
-    """
-    from .kicad_version import IPC_SINCE  # noqa: PLC0415
-
-    version = KiCad().get_version()
-    return (version.major, version.minor, version.patch) >= IPC_SINCE
+def _use_only_ipc() -> None:
+    """Version of KiCad is taken from its `pcbnew` module when there is one, but it may
+    belong to another KiCad, installed in the same system"""
+    sys.modules["pcbnew"] = None  # type: ignore[assignment]
 
 
-def _run() -> None:
-    # version of KiCad is checked by import, when the right one must be already in PATH
-    _prefer_running_kicad()
-    if not _is_supported():
+def _run(*, started_by_kicad: bool) -> None:
+    from . import plugin_dialog  # noqa: PLC0415
+    from .kbplacer_dialog import WindowState  # noqa: PLC0415
+    from .warning_dialog import get_warnings_from_log  # noqa: PLC0415
+
+    connection = KicadConnection()
+    status = connection.check()
+    # KiCad 9 and 10 show the button of this plugin too when their API is enabled, next to
+    # the button of the SWIG plugin. `plugin.json` can't tell which version is required.
+    if started_by_kicad and status.state == ConnectionState.UNSUPPORTED:
         wx.MessageBox(UNSUPPORTED_MESSAGE, APP_NAME, wx.OK | wx.ICON_INFORMATION)
         return
 
-    from . import plugin_dialog  # noqa: PLC0415
-    from .backend.ipc import (  # noqa: PLC0415
-        get_open_document,
-        push,
-        read_open_board,
-    )
-    from .kbplacer_dialog import WindowState  # noqa: PLC0415
-    from .kbplacer_plugin import run_from_gui  # noqa: PLC0415
-    from .kicad_version import KICAD_VERSION_STRING  # noqa: PLC0415
-    from .warning_dialog import get_warnings_from_log  # noqa: PLC0415
-
-    document = get_open_document()
+    log_file = Path(plugin_dialog.LOG_FILE)
 
     def _run_on_open_board(state: WindowState) -> None:
+        nonlocal log_file
+
+        connection.stop()
+        connection.use()
+        # version of KiCad is checked by import, when the right one must be already in PATH
+        _prefer_running_kicad()
+        from .backend.ipc import (  # noqa: PLC0415
+            get_open_document,
+            push,
+            read_open_board,
+        )
+        from .kbplacer_plugin import run_from_gui  # noqa: PLC0415
+        from .kicad_version import KICAD_VERSION_STRING  # noqa: PLC0415
+
+        document = get_open_document()
+        # another board could be selected in the dialog, log belongs next to it. Do not
+        # change the directory, there may be paths relative to it in `state`.
+        board_log = Path(document.path).with_name(plugin_dialog.LOG_FILE)
+        if document.path and board_log.resolve() != log_file.resolve():
+            plugin_dialog.start_logging(str(board_log), KICAD_VERSION_STRING)
+            logging.getLogger(__name__).info(f"GUI state: {state}")
+            log_file = board_log
+
         # the board can be edited when the dialog is open, so read it just now
         board = read_open_board(document)
         push(run_from_gui(board.path, state, board))
 
     # it logs each message
     logging.getLogger("pynng").setLevel(logging.WARNING)
-    initial_state = plugin_dialog.initialize(document.path, KICAD_VERSION_STRING)
-    plugin_dialog.show(None, initial_state, _run_on_open_board)
-    if warning := get_warnings_from_log(None, plugin_dialog.LOG_FILE):
+    if status.board_path or (
+        started_by_kicad and status.state == ConnectionState.NO_BOARD
+    ):
+        initial_state = plugin_dialog.initialize(status.board_path, status.version)
+    else:
+        initial_state = plugin_dialog.initialize_here("unknown")
+    log_file = log_file.absolute()
+    try:
+        plugin_dialog.show(None, initial_state, _run_on_open_board, connection)
+    finally:
+        connection.stop()
+    if warning := get_warnings_from_log(None, str(log_file)):
         warning.ShowModal()
 
 
@@ -82,12 +112,19 @@ def _silence_stderr() -> None:
 
 
 def main() -> None:
-    _silence_stderr()
+    started_by_kicad = TOKEN_VARIABLE in os.environ
+    if started_by_kicad:
+        _silence_stderr()
+    _use_only_ipc()
     app = wx.App()
     app.SetAppName(APP_NAME)
     try:
-        _run()
+        _run(started_by_kicad=started_by_kicad)
     except Exception as e:  # noqa: BLE001
         from .error_dialog import ErrorDialog  # noqa: PLC0415
 
         ErrorDialog(None, e).ShowModal()
+
+
+if __name__ == "__main__":
+    main()

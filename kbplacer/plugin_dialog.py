@@ -10,11 +10,12 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import wx
 
 from . import __version__
+from .ipc_connection import KicadConnection
 from .kbplacer_dialog import (
     KbplacerDialog,
     WindowState,
@@ -35,7 +36,11 @@ def initialize(board_path: str, kicad_version: str) -> WindowState:
 
     # go to the project folder - so that log will be in proper place
     os.chdir(os.path.dirname(os.path.abspath(board_path)))
+    return initialize_here(kicad_version)
 
+
+def initialize_here(kicad_version: str) -> WindowState:
+    """Start logging in the current directory"""
     # Remove all handlers associated with the root logger object.
     for handler in logging.root.handlers[:]:
         logging.root.removeHandler(handler)
@@ -47,24 +52,34 @@ def initialize(board_path: str, kicad_version: str) -> WindowState:
     if window_state.key_info.start_index < 0:
         window_state.key_info.start_index = 1
 
-    # set up logger
+    start_logging(LOG_FILE, kicad_version)
+    return window_state
+
+
+def start_logging(log_file: str, kicad_version: str) -> None:
     logging.basicConfig(
         level=logging.DEBUG,
-        filename=LOG_FILE,
+        filename=log_file,
         filemode="w",
+        force=True,
         format="%(levelname)s: %(filename)s:%(lineno)d: %(message)s",
     )
     logger.info(f"Plugin version: {__version__}")
     logger.info(f"Python version: {repr(sys.version)}")
     logger.info(f"KiCad version: {kicad_version} with {wx.version()}")
-    return window_state
 
 
 def show(
-    parent: Any, window_state: WindowState, run: Callable[[WindowState], Any]
+    parent: Any,
+    window_state: WindowState,
+    run: Callable[[WindowState], Any],
+    connection: Optional[KicadConnection] = None,
 ) -> None:
-    """Show the dialog and `run` when it was accepted"""
-    dlg = KbplacerDialog(parent, "kbplacer", initial_state=window_state)
+    """Show the dialog and `run` when it was accepted. With `connection` it can be watched
+    and changed in the dialog"""
+    dlg = KbplacerDialog(
+        parent, "kbplacer", initial_state=window_state, connection=connection
+    )
     if dlg.ShowModal() == wx.ID_OK:
         gui_state = dlg.get_window_state()
         logger.info(f"GUI state: {gui_state}")
