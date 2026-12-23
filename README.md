@@ -88,6 +88,35 @@ and it is available [here](https://adamws.github.io/kicad-kbplacer).
 For development activities, it is recommended to checkout this repository and copy (or link)
 content of `kbplacer` directory to one of the KiCad's plugin search paths.
 For more details see [this](https://dev-docs.kicad.org/en/apis-and-binding/pcbnew/) guide.
+This works for KiCad older than 11.
+
+#### KiCad 11
+
+KiCad 11 has a new plugin system, which needs a separate package. It is not available in plugin
+repositories yet. To build it (requires [hatch](https://hatch.pypa.io) and `msgfmt` from `gettext`)
+run:
+
+```shell
+cd kicad11
+hatch build --target kicad-package
+```
+
+and unpack `plugins` directory from the created `dist/kbplacer_kicad11-*.zip` as a new directory in
+KiCad's plugin directory, for example `~/.local/share/kicad/11.0/plugins/kbplacer` on Linux.
+
+Then enable KiCad API in `Preferences -> Plugins`. KiCad creates python environment for the plugin
+and downloads its dependencies, the icon appears on the toolbar when it is done. On Linux these must be
+installed in the system:
+
+- `wxPython` (`python3-wxgtk4.0` on Debian and Ubuntu), there are no binary packages which KiCad could
+  download
+- `venv` module (`python3-venv` on Debian and Ubuntu)
+
+> [!NOTE]
+> On KiCad 11 custom rules (`.kicad_dru` file) are not used when checking clearance of tracks, only
+> board constraints, netclasses and clearances defined in footprints and pads.
+
+#### Using the plugin
 
 After installation, plugin can be started by clicking plugin icon on the toolbar:
 
@@ -122,6 +151,10 @@ For details see [Use from CLI or from another tools](#how-to-use-from-cli-or-ano
 > running `python -c "import pcbnew; print(pcbnew.Version())"`) so it may not work
 > inside isolated environment. To install inside virtual environment created with `venv`
 > it is required to use `--system-site-package` option when creating this environment.
+>
+> KiCad 11 does not have `pcbnew` package. There `kbplacer` needs `kicad-cli` (in `PATH` or in default
+> installation directory) and KiCad API client, install it with `pip install kbplacer[ipc]`.
+> Any python can be used.
 
 > [!NOTE]
 > Both installation methods can be used simultaneously. When installed as KiCad plugin,
@@ -726,6 +759,10 @@ import pcbnew; pcbnew.GetWizardsBackTrace()
 ```
 
 This should return backtrace with an information about the fault. Include this information in bug report.
+
+On KiCad 11 check if KiCad API is enabled in `Preferences -> Plugins` and if
+[required packages](#kicad-11) are installed. The same page of preferences allows to create environment
+of the plugin again.
 
 <!-- TOC --><a name="plugin-misbehaves-or-crashes"></a>
 ### Plugin misbehaves or crashes

@@ -1,0 +1,4 @@
+# Installed by KiCad to the virtual environment of the plugin, only from binary packages.
+# There are none of wxPython for Linux, there it must be installed in the system.
+kicad-python-nightly==0.10.0.dev2026121722504800000383
+wxPython>=4.2; sys_platform != "linux"

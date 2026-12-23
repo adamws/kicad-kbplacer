@@ -47,7 +47,10 @@ if USE_IPC:
 
         # fail only when it is needed, schematics can be created without it
         def _no_client(*_args: Any, **_kwargs: Any) -> NoReturn:
-            msg = "`kicad-python` package is needed to work with KiCad >= 11 boards"
+            msg = (
+                "KiCad API client is needed to work with boards of KiCad 11, "
+                "install it with `pip install kbplacer[ipc]`"
+            )
             raise RuntimeError(msg)
 
         create_board = _no_client

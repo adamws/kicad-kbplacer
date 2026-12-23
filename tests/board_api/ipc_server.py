@@ -41,15 +41,19 @@ LOCK = Path(tempfile.gettempdir()) / "kbplacer-tests-pcbnew.lock"
 
 
 class IpcServer:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, window: bool = False) -> None:
+        """With `window` it is `pcbnew` also when KiCad has the headless mode"""
+        self._window = window or KICAD_VERSION < HEADLESS_SINCE
         self._directory = directory
         self._slot = directory / "slot" / "board.kicad_pcb"
         self._slot.parent.mkdir()
         self._kicad: Optional[KiCad] = None
         self._board: Optional[KiCadBoard] = None
-        # KiCad 10 only:
+        # only with window:
         self._display: Any = None
         self._process: Optional[subprocess.Popen] = None
+        # for plugins, which are started as separate processes
+        self.environment: Dict[str, str] = {}
         self._footprints: Dict[Path, FootprintInstance] = {}
         # weak, there is no need to keep the content of boards which nobody uses
         self._active: Optional[weakref.ReferenceType[IpcBoard]] = None
@@ -111,7 +115,7 @@ class IpcServer:
         return self._footprints[path]
 
     def _start(self) -> None:
-        if KICAD_VERSION >= HEADLESS_SINCE:
+        if not self._window:
             self._kicad = KiCad(
                 headless=True, file_path=str(self._slot), timeout_ms=TIMEOUT_MS
             )
@@ -179,7 +183,8 @@ class IpcServer:
         for name in [f"api-{self._process.pid}.sock", "api.sock"]:
             if not (sockets / name).exists():
                 continue
-            kicad = KiCad(socket_path=f"ipc://{sockets / name}", timeout_ms=TIMEOUT_MS)
+            socket = f"ipc://{sockets / name}"
+            kicad = KiCad(socket_path=socket, timeout_ms=TIMEOUT_MS)
             try:
                 board = kicad.get_board()
             except (ApiError, ConnectionError):
@@ -188,6 +193,11 @@ class IpcServer:
             document = board.document
             if Path(document.project.path) == self._slot.parent:
                 self._kicad, self._board = kicad, board
+                self.environment = {
+                    **self._display.env(),
+                    "KICAD_API_SOCKET": socket,
+                    "KICAD_API_TOKEN": kicad._client._kicad_token,
+                }
                 return True
             kicad.close()
         return False

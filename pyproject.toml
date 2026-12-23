@@ -38,6 +38,13 @@ kbplacer = "kbplacer.__main__:app"
 schematic = [
   "kicad-skip==0.2.5",
 ]
+# Client of the KiCad IPC API, required by KiCad 11 which does not have `pcbnew` module.
+# `kicad-python` is for KiCad 10 only, headless mode of KiCad 11 needs the nightly package
+# which works with both. Switch to `kicad-python` once a release for KiCad 11 is out.
+# The same version is in `kicad11/requirements.txt`.
+ipc = [
+  "kicad-python-nightly==0.10.0.dev2026121722504800000383",
+]
 
 [tool.hatch]
 build.targets.sdist.include = [
@@ -115,13 +122,11 @@ test = "pytest {args:tests}"
 test-plugin-install = "pytest -c /dev/null --ignore tools --test-plugin-installation --board-api=swig --continue-on-collection-errors -k test_with_examples tests"
 benchmark = "pytest tests/test_performance.py --no-cov --benchmark-enable --benchmark-autosave {args}"
 
-# Client of the KiCad IPC API, tests use it on KiCad 10 and newer (`tests/board_api`).
-# `kicad-python` is for KiCad 10 only, headless mode of KiCad 11 needs the nightly package
-# which works with both. Switch to `kicad-python` once a release for KiCad 11 is out.
+# Tests use the IPC API on KiCad 10 and newer (`tests/board_api`).
 # Only on Linux because on other systems tests of KiCad 10 use `pcbnew`.
 [tool.hatch.envs.test.overrides]
-platform.linux.extra-dependencies = [
-  "kicad-python-nightly==0.10.0.dev2026121722504800000383",
+platform.linux.features = [
+  "ipc",
 ]
 
 [tool.hatch.envs.lint]
@@ -191,12 +196,17 @@ layout2image = "python tools/layout2image.py {args}"
 kle2kle = "python tools/kle2kle.py {args}"
 test = "python tools/run_tests.py {args}"
 
-# 'tools' with access to system `pcbnew` module, required by pcb2layout.
+# 'tools' with access to KiCad (`pcbnew` module of the system or the IPC API), required
+# by pcb2layout.
 # Run all tools tests, including pcb2layout, with `hatch run tools-pcbnew:test`
 # ('tools:test' skips them unless `pcbnew` is importable, e.g. via PYTHONPATH)
 [tool.hatch.envs.tools-pcbnew]
 template = "tools"
 system-packages = true
+[tool.hatch.envs.tools-pcbnew.overrides]
+platform.linux.features = [
+  "ipc",
+]
 [tool.hatch.envs.tools-pcbnew.scripts]
 pcb2layout = "python tools/pcb2layout.py {args}"
 

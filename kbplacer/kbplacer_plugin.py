@@ -94,7 +94,8 @@ def run_schematic(settings: PluginSettings):
         )
 
 
-def run_board(settings: PluginSettings) -> Board:
+def run_board(settings: PluginSettings, board: Optional[Board] = None) -> Board:
+    """Without `board` it is created or loaded from the file"""
     if settings.create_pcb_file:
         builder = BoardBuilder(
             settings.pcb_file_path,
@@ -112,7 +113,7 @@ def run_board(settings: PluginSettings) -> Board:
             create_leds=settings.create_led_pcb_elements,
             skip_led_decoupling=settings.skip_led_decoupling,
         )
-    else:
+    elif board is None:
         board = load_board(settings.pcb_file_path)
 
     placer = KeyPlacer(board)
@@ -142,7 +143,9 @@ def run_board(settings: PluginSettings) -> Board:
     return board
 
 
-def run_from_gui(pcb_file_path: str, state: WindowState) -> Board:
+def run_from_gui(
+    pcb_file_path: str, state: WindowState, board: Optional[Board] = None
+) -> Board:
     """Same as 'run' but with additional WindowState to PluginSettings translation"""
     if not state.enable_diode_placement:
         state.diode_info.position_option = PositionOption.UNCHANGED
@@ -172,4 +175,4 @@ def run_from_gui(pcb_file_path: str, state: WindowState) -> Board:
         led_sch_file_path="",
         project_path="",
     )
-    return run_board(settings)
+    return run_board(settings, board)

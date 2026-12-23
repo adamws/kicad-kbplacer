@@ -1,0 +1,65 @@
+# Package of the plugin for KiCad >= 11. It is separate from the package for older ones
+# (see `pyproject.toml` in the parent directory) because KiCad starts these plugins in a
+# different way, and a package can support only one of them.
+#
+# Build with `hatch build --target kicad-package` in this directory.
+[build-system]
+requires = [
+  "hatchling>=1.18",
+  "hatch-kicad>=0.5.0",
+  "hatch-vcs",
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "kbplacer-kicad11"
+description = "KiCad plugin for automatic keyboard's key placement"
+requires-python = ">=3.10"
+license = {text = "GPL-3.0"}
+dynamic = ["version"]
+
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = ".." }
+
+[tool.hatch.build.hooks.vcs]
+version-file = "../kbplacer/_version.py"
+
+[tool.hatch.build.targets.kicad-package]
+compatibility = "ipc"
+name = "Keyboard footprints placer"
+description = "Plugin for mechanical keyboard design"
+description_full = [
+  "Plugin for mechanical keyboard design.\n",
+  "It features automatic key placement and routing based on various ",
+  "layout descriptions like <a href='editor.keyboard-tools.xyz'>kle-ng</a>, ",
+  "<a href='www.github.com/ergogen/ergogen'>ergogen</a> and ",
+  "<a href='www.caniusevia.com'>via</a>.\n",
+  "To learn more visit project's homepage.",
+]
+identifier = "com.github.adamws.kicad-kbplacer"
+author = { name = "adamws", web="https://adamws.github.io" }
+tags = ["keyboard"]
+status = "{env:KBPLACER_KICAD_STATUS:development}"
+kicad_version = "11.0"
+include = [
+  "kbplacer_action.py",
+  "requirements.txt",
+  "icon.png",
+]
+icon = "../resources/icon.png"
+download_url = "{env:KBPLACER_KICAD_RELEASE_URL:https://adamws.github.io/kicad-kbplacer/{zip_name}}"
+
+[tool.hatch.build.targets.kicad-package.force-include]
+"../kbplacer" = "kbplacer"
+"dist/locale" = "kbplacer/locale"
+
+[[tool.hatch.build.targets.kicad-package.actions]]
+identifier = "place-keys"
+name = "Keyboard Plugin"
+description = "Automated placement and routing for keyboard PCBs"
+entrypoint = "kbplacer_action.py"
+icons_light = ["icon.png"]
+
+[tool.hatch.build.targets.kicad-package.hooks.custom]
+path = "../release/hatch_translate.py"

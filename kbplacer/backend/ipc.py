@@ -141,10 +141,11 @@ class Document:
 
     def read_netclasses(self, board: Board) -> None:
         """Of all nets, one request for each net would be slow"""
-        if any(net not in board.netclasses for net in board.nets):
+        nets = self.native.get_nets()
+        if not {n.name for n in nets}.issuperset(board.nets):
             # KiCad knows only nets which are used by something
             push(board)
-        nets = self.native.get_nets()
+            nets = self.native.get_nets()
         for name, c in self.native.get_netclass_for_nets(nets).items():
             board.netclasses[name] = NetClass(c.clearance or 0, c.track_width or 0)
 
@@ -171,9 +172,12 @@ class OpenDocument:
         self.native = native
 
     @property
-    def path(self) -> Path:
+    def path(self) -> str:
+        """Empty when the board was never saved"""
         specifier = self.native.document
-        return Path(specifier.project.path) / specifier.board_filename
+        if not specifier.board_filename:
+            return ""
+        return str(Path(specifier.project.path) / specifier.board_filename)
 
     read_netclasses = Document.read_netclasses
 
@@ -206,8 +210,12 @@ class _Server:
             if not path:
                 msg = "Could not find `kicad-cli`, it is needed to open boards"
                 raise RuntimeError(msg)
+            # by default token is the one of KiCad's window which started the plugin
             self._kicad = KiCad(
-                headless=True, kicad_cli_path=path, timeout_ms=TIMEOUT_MS
+                headless=True,
+                kicad_cli_path=path,
+                kicad_token="",
+                timeout_ms=TIMEOUT_MS,
             )
             atexit.register(self.close)
         return self._kicad
@@ -630,11 +638,13 @@ def load_template(path: str) -> Board:
     return _read_board(str(path), Document.of_file(Path(path), read_only=True))
 
 
-def get_open_board() -> Board:
-    """Board from KiCad's window, when it started this process as a plugin"""
-    native = KiCad(timeout_ms=TIMEOUT_MS).get_board()
-    document = OpenDocument(native)
-    return _read_board(str(document.path), document)
+def get_open_document() -> OpenDocument:
+    """KiCad's window, when it started this process as a plugin"""
+    return OpenDocument(KiCad(timeout_ms=TIMEOUT_MS).get_board())
+
+
+def read_open_board(document: OpenDocument) -> Board:
+    return _read_board(document.path, document)
 
 
 def create_board(path: Optional[str] = None) -> Board:
