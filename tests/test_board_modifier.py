@@ -11,7 +11,6 @@ import pytest
 from kbplacer.board_modifier import (
     BoardModifier,
     duplicate_track,
-    ensure_swig_iterator_next,
     get_footprint,
     get_optional_footprint,
 )
@@ -333,6 +332,8 @@ def test_duplicate_track_with_parent_group() -> None:
 @pytest.mark.skipif(KICAD_VERSION >= (10, 0, 7), reason="Not applicable")
 @requires_pcbnew("workaround for SWIG iterators")
 def test_swig_iterator_without_next(request, monkeypatch) -> None:
+    from kbplacer.backend.swig import ensure_swig_iterator_next  # noqa: PLC0415
+
     # simulate pcbnew build generated with SWIG which does not define legacy
     # `SwigPyIterator.next` used by KiCad's container iterators:
     template = (

@@ -4,9 +4,8 @@
 
 """Conversion of ``pcbnew`` items into :mod:`kbplacer.geometry` shapes.
 
-This is the only module that knows how SWIG objects map to geometry. With the
-IPC migration it moves into the SWIG backend, and the IPC backend gets its
-own counterpart.
+This is the only module that knows how SWIG objects map to geometry, a part of the
+SWIG backend.
 
 The shapes are only used on KiCad >= 10 (see ``geometry_backend``), so the
 pad accessors assume per-layer padstacks (KiCad >= 9). Only
@@ -40,13 +39,6 @@ def footprint_hull_points(footprint: pcbnew.FOOTPRINT) -> List[Tuple[int, int]]:
     for i in range(hull.OutlineCount()):
         points.extend((p.x, p.y) for p in hull.Outline(i).CPoints())
     return points
-
-
-def footprint_hull(footprint: pcbnew.FOOTPRINT) -> Optional[Polygon]:
-    points = footprint_hull_points(footprint)
-    if len(points) < 3:  # noqa: PLR2004
-        return None
-    return Polygon(tuple(points))
 
 
 def _unfractured(poly_set: pcbnew.SHAPE_POLY_SET) -> pcbnew.SHAPE_POLY_SET:

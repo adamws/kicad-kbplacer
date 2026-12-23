@@ -9,10 +9,18 @@ import itertools
 import logging
 import math
 from collections import defaultdict
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-import pcbnew
-
+from . import backend
+from .backend import (
+    B_CU,
+    Vector,
+    duplicate_footprint,  # noqa: F401, used by key_placer
+    duplicate_track,  # noqa: F401, used by key_placer
+    get_clearance,
+    get_orientation,
+    rotate,
+)
 from .element_position import Side
 from .geometry_backend import (
     GEOMETRY,
@@ -21,214 +29,146 @@ from .geometry_backend import (
     PythonConnectivity,
     Shape,
 )
-from .kicad_version import KICAD_VERSION
-
-
-def ensure_swig_iterator_next() -> None:
-    """Some pcbnew builds (generated with newer SWIG) do not define legacy
-    `SwigPyIterator.next`, which KiCad's own container `__iter__` implementations
-    still call (for example `BOARD.GetTracks()` fails with "'SwigPyIterator'
-    object has no attribute 'next'"). Every kbplacer module iterating KiCad
-    containers imports this module, so patching the class at import is enough.
-    """
-    swig_iterator = getattr(pcbnew, "SwigPyIterator", None)
-    if swig_iterator is not None and not hasattr(swig_iterator, "next"):
-        swig_iterator.next = swig_iterator.__next__
-
-
-ensure_swig_iterator_next()
 
 logger = logging.getLogger(__name__)
 
+# items of a board, objects of the API in use, see `backend`
+Board = Any
+Item = Any
+Footprint = Any
+Pad = Any
+Track = Any
 
-def position_in_rotated_coordinates(
-    point: pcbnew.VECTOR2I, angle: float
-) -> pcbnew.VECTOR2I:
+
+def position_in_rotated_coordinates(point: Vector, angle: float) -> Vector:
     """
     Map position in xy-Cartesian coordinate system to x'y'-Cartesian which
     has same origin but axes are rotated by angle
 
     :param point: A point to be mapped
     :param angle: Rotation angle (in degrees) of x'y'-Cartesian coordinates
-    :type point: pcbnew.VECTOR2I
+    :type point: Vector
     :type angle: float
     :return: Result position in x'y'-Cartesian coordinates
-    :rtype: pcbnew.VECTOR2I
+    :rtype: Vector
     """
     x, y = point.x, point.y
     angle = math.radians(angle)
     xr = (x * math.cos(angle)) + (y * math.sin(angle))
     yr = (-x * math.sin(angle)) + (y * math.cos(angle))
-    return pcbnew.VECTOR2I(int(xr), int(yr))
+    return Vector(int(xr), int(yr))
 
 
-def position_in_cartesian_coordinates(
-    point: pcbnew.VECTOR2I, angle: float
-) -> pcbnew.VECTOR2I:
+def position_in_cartesian_coordinates(point: Vector, angle: float) -> Vector:
     """Performs inverse operation to position_in_rotated_coordinates i.e.
     map position in rotated (by angle) x'y'-Cartesian to xy-Cartesian
 
     :param point: A point to be mapped
     :param angle: Rotation angle (in degrees) of x'y'-Cartesian coordinates
-    :type point: pcbnew.VECTOR2I
+    :type point: Vector
     :type angle: float
     :return: Result position in xy-Cartesian coordinates
-    :rtype: pcbnew.VECTOR2I
+    :rtype: Vector
     """
     xr, yr = point.x, point.y
     angle = math.radians(angle)
     x = (xr * math.cos(angle)) - (yr * math.sin(angle))
     y = (xr * math.sin(angle)) + (yr * math.cos(angle))
-    return pcbnew.VECTOR2I(int(x), int(y))
+    return Vector(int(x), int(y))
 
 
-def __get_filename(board: pcbnew.BOARD) -> str:
-    filename = board.GetFileName()
+def __get_filename(board: Board) -> str:
+    filename = backend.get_board_path(board)
     return filename if filename != "" else "<unsaved>"
 
 
-def get_footprint(board: pcbnew.BOARD, reference: str) -> pcbnew.FOOTPRINT:
+def get_footprint(board: Board, reference: str) -> Footprint:
     logger.debug(f"Searching for {reference} footprint in {__get_filename(board)}")
-    footprint = board.FindFootprintByReference(reference)
+    footprint = backend.find_footprint(board, reference)
     if footprint is None:
         msg = f"Cannot find footprint {reference}"
         raise RuntimeError(msg)
     return footprint
 
 
-def get_optional_footprint(
-    board: pcbnew.BOARD, reference: str
-) -> pcbnew.FOOTPRINT | None:
+def get_optional_footprint(board: Board, reference: str) -> Optional[Footprint]:
     logger.debug(
         f"Searching for optional {reference} footprint in {__get_filename(board)}"
     )
-    footprint = board.FindFootprintByReference(reference)
+    footprint = backend.find_footprint(board, reference)
     if footprint is None:
         logger.debug("Footprint not found")
     return footprint
 
 
-def duplicate_footprint(footprint: pcbnew.FOOTPRINT) -> pcbnew.FOOTPRINT:
-    duplicate = None
-    if KICAD_VERSION < (10, 0, 0):
-        duplicate = footprint.Duplicate()
-    else:
-        duplicate = footprint.Duplicate(False)
-    if duplicate is None:
-        msg = f"Failed to duplicate footprint {footprint.GetReference()}"
-        raise RuntimeError(msg)
-    return pcbnew.Cast_to_FOOTPRINT(duplicate)
+def set_position(footprint: Footprint, position: Vector) -> None:
+    reference = backend.get_reference(footprint)
+    logger.debug(f"Setting {reference} footprint position: {position}")
+    backend.set_position(footprint, position)
 
 
-def duplicate_track(item: pcbnew.PCB_TRACK) -> pcbnew.PCB_TRACK:
-    if KICAD_VERSION >= (10, 0, 0):
-        parent_group = item.GetParentGroup()
-        if parent_group:
-            item.SetParentGroup(None)
-        dup = item.Duplicate()
-        if parent_group:
-            item.SetParentGroup(parent_group)
-    else:
-        dup = item.Duplicate()
-    return dup
+def set_position_by_points(footprint: Footprint, x: int, y: int) -> None:
+    set_position(footprint, Vector(x, y))
 
 
-def set_position(footprint: pcbnew.FOOTPRINT, position: pcbnew.VECTOR2I) -> None:
-    logger.debug(f"Setting {footprint.GetReference()} footprint position: {position}")
-    if KICAD_VERSION < (7, 0, 0):
-        footprint.SetPosition(pcbnew.wxPoint(position.x, position.y))
-    else:
-        footprint.SetPosition(position)
-
-
-def set_position_by_points(footprint: pcbnew.FOOTPRINT, x: int, y: int) -> None:
-    set_position(footprint, pcbnew.VECTOR2I(x, y))
-
-
-def get_position(footprint: pcbnew.FOOTPRINT) -> pcbnew.VECTOR2I:
-    position = footprint.GetPosition()
-    logger.debug(f"Getting {footprint.GetReference()} footprint position: {position}")
-    if KICAD_VERSION < (7, 0, 0):
-        return pcbnew.VECTOR2I(position)
+def get_position(footprint: Footprint) -> Vector:
+    position = backend.get_position(footprint)
+    reference = backend.get_reference(footprint)
+    logger.debug(f"Getting {reference} footprint position: {position}")
     return position
 
 
-def set_side(footprint: pcbnew.FOOTPRINT, side: Side) -> None:
+def set_side(footprint: Footprint, side: Side) -> None:
     if side != get_side(footprint):
-        position = footprint.GetPosition()
-        footprint.Flip(position, False)
-        if KICAD_VERSION >= (9, 0, 0):
-            rotate(footprint, position, 180)
+        backend.flip(footprint)
 
 
-def get_side(footprint: pcbnew.FOOTPRINT) -> Side:
-    if footprint.IsFlipped():
+def get_side(footprint: Footprint) -> Side:
+    if backend.is_flipped(footprint):
         return Side.BACK
     else:
         return Side.FRONT
 
 
-def set_rotation(footprint: pcbnew.FOOTPRINT, angle: float) -> None:
+def set_rotation(footprint: Footprint, angle: float) -> None:
     current = get_orientation(footprint)
     diff = current - angle
     if diff != 0:
-        rotate(footprint, footprint.GetPosition(), diff)
+        rotate(footprint, backend.get_position(footprint), diff)
 
 
-def reset_rotation(footprint: pcbnew.FOOTPRINT) -> None:
+def reset_rotation(footprint: Footprint) -> None:
     set_rotation(footprint, 0)
 
 
-def get_orientation(footprint: pcbnew.FOOTPRINT) -> float:
-    return footprint.GetOrientationDegrees()
-
-
-def rotate(
-    item: pcbnew.BOARD_ITEM,
-    rotation_reference: pcbnew.VECTOR2I,
-    angle: float,
-) -> None:
-    if KICAD_VERSION < (7, 0, 0):
-        item.Rotate(
-            pcbnew.wxPoint(rotation_reference.x, rotation_reference.y), angle * -10
-        )
-    else:
-        item.Rotate(
-            rotation_reference,
-            pcbnew.EDA_ANGLE(angle * -1, pcbnew.DEGREES_T),
-        )
-
-
-def get_distance(i1: pcbnew.BOARD_ITEM, i2: pcbnew.BOARD_ITEM) -> int:
+def get_distance(i1: Item, i2: Item) -> int:
     """Calculate distance between two board items"""
-    center1 = i1.GetPosition()
-    center2 = i2.GetPosition()
+    center1 = backend.get_position(i1)
+    center2 = backend.get_position(i2)
     return int(((center1.x - center2.x) ** 2 + (center1.y - center2.y) ** 2) ** 0.5)
 
 
-def get_common_layers(p1: pcbnew.PAD, p2: pcbnew.PAD) -> list[int]:
+def get_common_layers(p1: Pad, p2: Pad) -> list[int]:
     """Returns list of common layer ids for both of the given pads,
     may be empty if no common layers found
     """
-    return list(
-        set(p1.GetLayerSet().CuStack()).intersection(p2.GetLayerSet().CuStack())
+    return sorted(
+        set(backend.get_copper_layers(p1)).intersection(backend.get_copper_layers(p2))
     )
 
 
-def get_common_nets(f1: pcbnew.FOOTPRINT, f2: pcbnew.FOOTPRINT) -> list[int]:
+def get_common_nets(f1: Footprint, f2: Footprint) -> list[int]:
     """Returns list of netcodes which are used by both of the
     given footprints, may be empty if no common nets found
     """
     return list(
-        set(p.GetNetCode() for p in f1.Pads()).intersection(
-            p.GetNetCode() for p in f2.Pads()
+        set(backend.get_net_code(p) for p in backend.get_pads(f1)).intersection(
+            backend.get_net_code(p) for p in backend.get_pads(f2)
         )
     )
 
 
-def get_closest(
-    pads1: list[pcbnew.PAD], pads2: list[pcbnew.PAD]
-) -> Tuple[int, Tuple[pcbnew.PAD, pcbnew.PAD]]:
+def get_closest(pads1: list[Pad], pads2: list[Pad]) -> Tuple[int, Tuple[Pad, Pad]]:
     all_pairs = itertools.product(pads1, pads2)
     min_distance, closest_pair = min(
         ((get_distance(obj1, obj2), (obj1, obj2)) for obj1, obj2 in all_pairs),
@@ -238,19 +178,19 @@ def get_closest(
 
 
 def get_closest_pads_on_same_net(
-    f1: pcbnew.FOOTPRINT, f2: pcbnew.FOOTPRINT
-) -> Tuple[pcbnew.PAD, pcbnew.PAD] | None:
+    f1: Footprint, f2: Footprint
+) -> Tuple[Pad, Pad] | None:
     """Return pair of closest, same net pads of two given footprints
     or None if footprints do not use common net
     """
     pads1 = {}
-    for p in f1.Pads():
-        if netname := p.GetNetname():
+    for p in backend.get_pads(f1):
+        if netname := backend.get_net_name(p):
             pads1.setdefault(netname, []).append(p)
 
     pads2 = {}
-    for p in f2.Pads():
-        netname = p.GetNetname()
+    for p in backend.get_pads(f2):
+        netname = backend.get_net_name(p)
         if netname in pads1:
             pads2.setdefault(netname, []).append(p)
 
@@ -270,40 +210,14 @@ def get_closest_pads_on_same_net(
     return result
 
 
-def get_clearance(
-    i1: pcbnew.BOARD_CONNECTED_ITEM, i2: pcbnew.BOARD_CONNECTED_ITEM
-) -> int:
-    if KICAD_VERSION < (7, 0, 0):
-        # workaround for bug in KiCad 6.x python wrapper:
-        import _pcbnew
-
-        def _own_clearance(item: pcbnew.BOARD_CONNECTED_ITEM) -> int:
-            if item.Type() == pcbnew.PCB_PAD_T:
-                return _pcbnew.PAD_GetOwnClearance(item, item.GetLayer())
-            else:
-                return _pcbnew.BOARD_CONNECTED_ITEM_GetOwnClearance(
-                    item, item.GetLayer()
-                )
-
-        return max(_own_clearance(i1), _own_clearance(i2))
-    else:
-        return max(i1.GetOwnClearance(i1.GetLayer()), i2.GetOwnClearance(i2.GetLayer()))
-
-
-def get_pads_by_net(board: pcbnew.BOARD) -> Dict[str, List[pcbnew.PAD]]:
-    matrix_pads: Dict[str, List[pcbnew.PAD]] = defaultdict(list)
-
-    xy_sorted_pads = pcbnew.PADS_VEC()
-    board.GetSortedPadListByXthenYCoord(xy_sorted_pads)
-
-    for pad in xy_sorted_pads:
-        net_name = pad.GetNetname()
-        matrix_pads[net_name].append(pad)
-
+def get_pads_by_net(board: Board) -> Dict[str, List[Pad]]:
+    matrix_pads: Dict[str, List[Pad]] = defaultdict(list)
+    for pad in backend.get_sorted_pads(board):
+        matrix_pads[backend.get_net_name(pad)].append(pad)
     return matrix_pads
 
 
-def calculate_distance_matrix(elements: List[pcbnew.BOARD_ITEM]) -> List[List[int]]:
+def calculate_distance_matrix(elements: List[Item]) -> List[List[int]]:
     distances = []
     for e1 in elements:
         distances1 = []
@@ -351,34 +265,12 @@ def prim_mst(distances: List[List[int]]) -> List[Tuple[int, int]]:
     return mst_edges
 
 
-def get_netclass(
-    board: pcbnew.BOARD, item: pcbnew.BOARD_CONNECTED_ITEM
-) -> pcbnew.NETCLASS:
-    netclass_name = item.GetNetClassName()
-    if KICAD_VERSION < (7, 0, 0):
-        netclasses = board.GetNetClasses()
-        netclass = netclasses.Find(netclass_name)
-        return netclass if netclass else netclasses.Find("Default")
-    else:
-        # workaround, see https://gitlab.com/kicad/code/kicad/-/issues/18609
-        try:
-            return board.GetNetClasses()[netclass_name]
-        except IndexError:
-            # may happen when item has no net assigned yet or netclass is
-            # equal "Default" (which is not a part of GetNetClasses collection)
-            return board.GetAllNetClasses()["Default"]
-
-
 # footprint, its hull, and its pads with their shapes
-_FootprintShapes = Tuple[
-    pcbnew.FOOTPRINT, Optional[Shape], List[Tuple[pcbnew.PAD, Shape]]
-]
+_FootprintShapes = Tuple[Footprint, Optional[Shape], List[Tuple[Pad, Shape]]]
 
 
 class BoardModifier:
-    def __init__(
-        self, board: pcbnew.BOARD, geometry: Optional[Geometry] = None
-    ) -> None:
+    def __init__(self, board: Board, geometry: Optional[Geometry] = None) -> None:
         self.board = board
         # KiCad's own geometry before 10, kbplacer's from 10 (see geometry_backend)
         self.geometry = geometry if geometry is not None else GEOMETRY
@@ -399,26 +291,28 @@ class BoardModifier:
                 (
                     f,
                     geometry.footprint_hull(f),
-                    [(p, geometry.pad(p)) for p in f.Pads()],
+                    [(p, geometry.pad(p)) for p in backend.get_pads(f)],
                 )
-                for f in self.board.GetFootprints()
+                for f in backend.get_footprints(self.board)
             ]
         return self._shapes
 
-    def _test_collision_track_without_net(self, track: pcbnew.PCB_TRACK) -> bool:
+    def _test_collision_track_without_net(self, track: Track) -> bool:
         geometry = self.geometry
         collide_list = []
         shape = geometry.track(track)
-        track_start = track.GetStart()
-        track_end = track.GetEnd()
+        track_layer = backend.get_layer(track)
+        track_id = backend.get_id(track)
+        track_start = backend.get_start(track)
+        track_end = backend.get_end(track)
         # connectivity needs to be last,
         # otherwise it will update track net name before we want it to:
         connectivity = self.get_connectivity()
         for f, hull, pads in self._footprint_shapes():
             if hull is not None and geometry.collide(hull, shape):
-                reference = f.GetReference()
+                reference = backend.get_reference(f)
                 for p, p_shape in pads:
-                    pad_name = p.GetName()
+                    pad_name = backend.get_pad_number(p)
 
                     # if track starts or ends in pad then assume that
                     # this collision is expected, with the exception of case
@@ -435,7 +329,7 @@ class BoardModifier:
                         hit_test_result = geometry.collide(
                             p_shape, shape, get_clearance(p, track)
                         )
-                        on_same_layer = p.IsOnLayer(track.GetLayer())
+                        on_same_layer = backend.is_on_layer(p, track_layer)
                         if hit_test_result and on_same_layer:
                             logger.debug(
                                 f"Track collide with pad {reference}:{pad_name}"
@@ -443,15 +337,16 @@ class BoardModifier:
                             collide_list.append(p)
         # track ids to clear at the end:
         tracks_to_clear = []
-        for t in self.board.GetTracks():
+        for t in backend.get_tracks(self.board):
             # check collision if not itself and on same layer
-            if t.m_Uuid != track.m_Uuid and t.IsOnLayer(track.GetLayer()):
-                track_uuid = t.m_Uuid.AsString()
+            track_uuid = backend.get_id(t)
+            if track_uuid != track_id and backend.is_on_layer(t, track_layer):
+                start, end = backend.get_start(t), backend.get_end(t)
                 if (
-                    track_start == t.GetStart()
-                    or track_start == t.GetEnd()
-                    or track_end == t.GetStart()
-                    or track_end == t.GetEnd()
+                    track_start == start
+                    or track_start == end
+                    or track_end == start
+                    or track_end == end
                 ):
                     logger.debug(
                         "Track collision ignored, track starts or ends "
@@ -460,14 +355,14 @@ class BoardModifier:
                     # ignoring one track means that we can ignore
                     # all other connected to it:
                     tracks_to_clear += [
-                        x.m_Uuid for x in connectivity.connected_tracks(t)
+                        backend.get_id(x) for x in connectivity.connected_tracks(t)
                     ]
                     # check if connection to this track clears pad collision:
                     connected_pads_ids = [
-                        x.m_Uuid for x in connectivity.connected_pads(t)
+                        backend.get_id(x) for x in connectivity.connected_pads(t)
                     ]
                     for collision in list(collide_list):
-                        if collision.m_Uuid in connected_pads_ids:
+                        if backend.get_id(collision) in connected_pads_ids:
                             logger.debug(
                                 "Pad collision removed due to connection with track "
                                 "which leads to that pad"
@@ -479,8 +374,8 @@ class BoardModifier:
                     logger.debug(f"Track collide with another track: {track_uuid}")
                     collide_list.append(t)
         for collision in list(collide_list):
-            if collision.m_Uuid in tracks_to_clear:
-                collision_uuid = collision.m_Uuid.AsString()
+            collision_uuid = backend.get_id(collision)
+            if collision_uuid in tracks_to_clear:
                 logger.debug(
                     f"Track collision with {collision_uuid} removed due to "
                     "connection with track which leads to it"
@@ -488,41 +383,39 @@ class BoardModifier:
                 collide_list.remove(collision)
         return len(collide_list) != 0
 
-    def _test_collision_track_with_net(self, track: pcbnew.PCB_TRACK) -> bool:
+    def _test_collision_track_with_net(self, track: Track) -> bool:
         geometry = self.geometry
-        track_netcode = track.GetNetCode()
+        track_netcode = backend.get_net_code(track)
         shape = geometry.track(track)
-        track_layer = track.GetLayer()
+        track_layer = backend.get_layer(track)
         # only pads, tracks, arcs and vias block a track, so these are walked
         # instead of AllConnectedItems(), which adds zones and, on KiCad 10,
         # graphic shapes; the layer is checked before the geometry, it is
         # cheaper and both must match
         for _, _, pads in self._footprint_shapes():
             for pad, p_shape in pads:
-                if track_netcode == pad.GetNetCode():
+                if track_netcode == backend.get_net_code(pad):
                     continue
-                # `GetAttribute` is not called, so an NPTH pad on another
-                # layer never blocks: kept as it was
-                if not (
-                    pad.IsOnLayer(track_layer)
-                    or pad.GetAttribute == pcbnew.PAD_ATTRIB_NPTH
-                ):
+                if not backend.is_on_layer(pad, track_layer):
                     continue
                 if geometry.collide(p_shape, shape, get_clearance(pad, track)):
                     return True
-        for t in self.board.GetTracks():
-            if track_netcode == t.GetNetCode() or t.GetLayer() != track_layer:
+        for t in backend.get_tracks(self.board):
+            if (
+                track_netcode == backend.get_net_code(t)
+                or backend.get_layer(t) != track_layer
+            ):
                 continue
             if geometry.collide(geometry.track(t), shape, get_clearance(t, track)):
                 return True
         return False
 
-    def test_track_collision(self, track: pcbnew.PCB_TRACK) -> bool:
-        if track.GetNetCode() == 0:
+    def test_track_collision(self, track: Track) -> bool:
+        if backend.get_net_code(track) == 0:
             return self._test_collision_track_without_net(track)
         return self._test_collision_track_with_net(track)
 
-    def add_track_to_board(self, track: pcbnew.PCB_TRACK) -> Optional[pcbnew.VECTOR2I]:
+    def add_track_to_board(self, track: Track) -> Optional[Vector]:
         """Add track to the board if track passes collision check.
         If track has no set netlist, it would get netlist of a pad
         or other track, on which it started or ended.
@@ -534,58 +427,34 @@ class BoardModifier:
         :param track: A track to be added to board
         :return: End position of added track or None if failed to add.
         """
-        layer_name = self.board.GetLayerName(track.GetLayer())
-        start = track.GetStart()
-        stop = track.GetEnd()
+        layer_name = backend.get_layer_name(self.board, backend.get_layer(track))
+        start = backend.get_start(track)
+        stop = backend.get_end(track)
         logger.info(
             f"Adding track segment ({layer_name}): [{start}, {stop}]",
         )
         if not self.test_track_collision(track):
-            self.board.Add(track)
-            if KICAD_VERSION < (7, 0, 0):
-                return pcbnew.VECTOR2I(stop.x, stop.y)
-            return stop
+            backend.add_item(self.board, track)
+            return Vector(stop.x, stop.y)
         else:
             logger.info("Could not add track segment due to detected collision")
             return None
 
-    def _build_track_segment(
-        self,
-        start: pcbnew.VECTOR2I,
-        end: pcbnew.VECTOR2I,
-        *,
-        layer: int = pcbnew.B_Cu,
-        netcode: int = 0,
-        width: int = 200000,
-    ) -> pcbnew.PCB_TRACK:
-        track = pcbnew.PCB_TRACK(self.board)
-        track.SetWidth(width)
-        track.SetLayer(layer)
-        if netcode:
-            track.SetNetCode(netcode)
-        if KICAD_VERSION < (7, 0, 0):
-            track.SetStart(pcbnew.wxPoint(start.x, start.y))
-            track.SetEnd(pcbnew.wxPoint(end.x, end.y))
-        else:
-            track.SetStart(start)
-            track.SetEnd(end)
-        return track
-
     def add_track_segment_by_points(
         self,
-        start: pcbnew.VECTOR2I,
-        end: pcbnew.VECTOR2I,
+        start: Vector,
+        end: Vector,
         *,
-        layer: int = pcbnew.B_Cu,
+        layer: int = B_CU,
         netcode: int = 0,
         width: int = 200000,
-    ) -> Optional[pcbnew.VECTOR2I]:
-        track = self._build_track_segment(
-            start, end, layer=layer, netcode=netcode, width=width
+    ) -> Optional[Vector]:
+        track = backend.new_track(
+            self.board, start, end, layer=layer, net_code=netcode, width=width
         )
         return self.add_track_to_board(track)
 
-    def route(self, pad1: pcbnew.PAD, pad2: pcbnew.PAD) -> bool:
+    def route(self, pad1: Pad, pad2: Pad) -> bool:
         r"""Simple track router
         If pads are collinear, it will use single track segment.
         If pads are not collinear it will try use two segments track,
@@ -622,8 +491,8 @@ class BoardModifier:
         Returns True if routing done, False otherwise
         """
 
-        def _pad_str(pad: pcbnew.PAD) -> str:
-            return f"{pad.GetParentAsString()}:{pad.GetPadName()}"
+        def _pad_str(pad: Pad) -> str:
+            return f"{backend.get_parent_id(pad)}:{backend.get_pad_number(pad)}"
 
         layers = get_common_layers(pad1, pad2)
         if not layers:
@@ -634,30 +503,22 @@ class BoardModifier:
             return False
 
         layer = layers[0]
-        logger.debug(f"Routing at {self.board.GetLayerName(layer)} layer")
+        logger.debug(f"Routing at {backend.get_layer_name(self.board, layer)} layer")
 
-        if pad1.GetNetCode() != pad2.GetNetCode():
+        netcode = backend.get_net_code(pad1)
+        if netcode != backend.get_net_code(pad2):
             logger.warning("Could not route pads of different nets")
             return False
 
-        netcode = pad1.GetNetCode()
-        netclass = get_netclass(self.board, pad1)
-        track_width = netclass.GetTrackWidth()
-
-        if KICAD_VERSION < (7, 0, 0):
-            # on KiCad 6.0.11 `netclass.GetName()` for Default netclass
-            # ends with segmentation fault
-            netclass_str = f"{netclass}"
-        else:
-            netclass_str = netclass.GetName()
-
-        logger.debug(f"Netclass: {netclass_str}, track width: {track_width}")
-
+        track_width = backend.get_track_width(self.board, pad1)
         track_args = {"layer": layer, "netcode": netcode, "width": track_width}
 
-        def _calculate_corners(
-            pos1: pcbnew.VECTOR2I, pos2: pcbnew.VECTOR2I
-        ) -> Tuple[pcbnew.VECTOR2I, pcbnew.VECTOR2I]:
+        def _new_track(start: Vector, end: Vector) -> Track:
+            return backend.new_track(
+                self.board, start, end, layer=layer, net_code=netcode, width=track_width
+            )
+
+        def _calculate_corners(pos1: Vector, pos2: Vector) -> Tuple[Vector, Vector]:
             x_diff = pos2.x - pos1.x
             y_diff = pos2.y - pos1.y
             x_diff_abs = builtins.abs(x_diff)
@@ -665,21 +526,19 @@ class BoardModifier:
             if x_diff_abs < y_diff_abs:
                 up_or_down = -1 if y_diff > 0 else 1
                 return (
-                    pcbnew.VECTOR2I(pos1.x, pos2.y + (up_or_down * x_diff_abs)),
-                    pcbnew.VECTOR2I(pos2.x, pos1.y - (up_or_down * x_diff_abs)),
+                    Vector(pos1.x, pos2.y + (up_or_down * x_diff_abs)),
+                    Vector(pos2.x, pos1.y - (up_or_down * x_diff_abs)),
                 )
             else:
                 left_or_right = -1 if x_diff > 0 else 1
                 return (
-                    pcbnew.VECTOR2I(pos2.x + (left_or_right * y_diff_abs), pos1.y),
-                    pcbnew.VECTOR2I(pos1.x - (left_or_right * y_diff_abs), pos2.y),
+                    Vector(pos2.x + (left_or_right * y_diff_abs), pos1.y),
+                    Vector(pos1.x - (left_or_right * y_diff_abs), pos2.y),
                 )
 
-        def _route(
-            pos1: pcbnew.VECTOR2I, pos2: pcbnew.VECTOR2I, corner: pcbnew.VECTOR2I
-        ) -> bool:
-            track1 = self._build_track_segment(pos1, corner, **track_args)
-            track2 = self._build_track_segment(corner, pos2, **track_args)
+        def _route(pos1: Vector, pos2: Vector, corner: Vector) -> bool:
+            track1 = _new_track(pos1, corner)
+            track2 = _new_track(corner, pos2)
             if self.test_track_collision(track1) or self.test_track_collision(track2):
                 return False
             self.add_track_to_board(track1)
@@ -689,15 +548,11 @@ class BoardModifier:
         def _angles_equal(angle1: float, angle2: float) -> bool:
             return abs(angle1 - angle2) <= 0.1
 
-        pos1 = pad1.GetPosition()
-        pos2 = pad2.GetPosition()
+        pos1 = backend.get_position(pad1)
+        pos2 = backend.get_position(pad2)
 
-        parent1 = pad1.GetParent()
-        parent2 = pad2.GetParent()
-
-        if KICAD_VERSION >= (8, 0, 0):
-            parent1 = pcbnew.Cast_to_FOOTPRINT(parent1)
-            parent2 = pcbnew.Cast_to_FOOTPRINT(parent2)
+        parent1 = backend.get_pad_footprint(pad1)
+        parent2 = backend.get_pad_footprint(pad2)
 
         orientation1 = get_orientation(parent1)
         orientation2 = get_orientation(parent2)
@@ -712,8 +567,8 @@ class BoardModifier:
         else:
             logger.warning(
                 "Could not route pads when parent footprints not rotated the same, "
-                f"footprint1: {parent1.GetReference()} at {orientation1} degree(s) and "
-                f"footprint2: {parent2.GetReference()} at {orientation2} degree(s)"
+                f"footprint1: {backend.get_reference(parent1)} at {orientation1} degree(s) and "
+                f"footprint2: {backend.get_reference(parent2)} at {orientation2} degree(s)"
             )
             return False
 

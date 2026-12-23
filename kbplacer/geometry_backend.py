@@ -9,9 +9,8 @@ by KiCad version.
   (``GetEffectiveShape``, ``SHAPE::Collide``, ``SHAPE_POLY_SET``). It is C++ and
   faster, and these versions will never lose SWIG.
 - KiCad >= 10: :class:`PythonGeometry`, :mod:`kbplacer.geometry` on shapes read
-  from the board. SWIG ``pcbnew`` goes away in KiCad 11, so this is the only
-  option there; KiCad 10 is where it gets used and tested while SWIG still
-  exists to compare against.
+  from the board. There is no SWIG ``pcbnew`` in KiCad 11, so this is the only
+  option there; KiCad 10 is where it can be compared with KiCad's.
 
 Both expose the same operations, so callers are written once.
 """
@@ -20,25 +19,21 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, Sequence, Tuple, Union
 
-import pcbnew
-
-from . import geometry
+from . import backend, geometry
 from .connectivity import PAD, TRACK_KINDS, Connectivity
 from .geometry import Point
 from .kicad_version import KICAD_VERSION
-from .swig_geometry import (
-    connectivity_items,
-    footprint_hull,
-    pad_shape,
-    track_shape,
-)
 
 PYTHON_GEOMETRY_SINCE = (10, 0, 0)
 
 Shape = Any  # pcbnew.SHAPE / SHAPE_POLY_SET or geometry.Shape, per implementation
 
+# items of a board, objects of the API in use, see `backend`
+Board = Any
+Item = Any
 
-def _effective_shape(item: pcbnew.BOARD_ITEM) -> pcbnew.SHAPE:
+
+def _effective_shape(item: Item) -> Shape:
     if KICAD_VERSION < (9, 0, 0):
         return item.GetEffectiveShape()
     return item.GetEffectiveShape(item.GetLayer())
@@ -47,18 +42,18 @@ def _effective_shape(item: pcbnew.BOARD_ITEM) -> pcbnew.SHAPE:
 class KicadConnectivity:
     """KiCad's ``CONNECTIVITY_DATA`` of the board as it is now."""
 
-    def __init__(self, board: pcbnew.BOARD) -> None:
+    def __init__(self, board: Board) -> None:
         # also gives nets to the tracks and vias connected to pads
         board.BuildConnectivity()
         self._data = board.GetConnectivity()
 
-    def connected_tracks(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+    def connected_tracks(self, item: Item) -> List[Any]:
         return list(self._data.GetConnectedTracks(item))
 
-    def connected_pads(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+    def connected_pads(self, item: Item) -> List[Any]:
         return list(self._data.GetConnectedPads(item))
 
-    def is_dangling(self, track: pcbnew.PCB_TRACK) -> bool:
+    def is_dangling(self, track: Item) -> bool:
         if KICAD_VERSION >= (7, 0, 7):
             return self._data.TestTrackEndpointDangling(track, False)
         return self._data.TestTrackEndpointDangling(track)
@@ -69,24 +64,24 @@ class PythonConnectivity:
     board's objects, as ``CONNECTIVITY_DATA`` does, and like KiCad's gives
     nets to the tracks and vias it connects to pads."""
 
-    def __init__(self, board: pcbnew.BOARD) -> None:
-        self._data = Connectivity(connectivity_items(board))
+    def __init__(self, board: Board) -> None:
+        self._data = Connectivity(backend.connectivity_items(board))
         for key, net in self._data.propagate_nets().items():
-            self._data.items[key].obj.SetNetCode(net)
+            backend.set_net_code(self._data.items[key].obj, net)
 
-    def _connected(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+    def _connected(self, item: Item) -> List[Any]:
         # items connectivity leaves out (not on enabled copper) touch nothing
-        own = self._data.items.get(int(item.this))
+        own = self._data.items.get(backend.get_connectivity_key(item))
         return [] if own is None else self._data.connected(own)
 
-    def connected_tracks(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+    def connected_tracks(self, item: Item) -> List[Any]:
         return [c.obj for c in self._connected(item) if c.kind in TRACK_KINDS]
 
-    def connected_pads(self, item: pcbnew.BOARD_CONNECTED_ITEM) -> List[Any]:
+    def connected_pads(self, item: Item) -> List[Any]:
         return [c.obj for c in self._connected(item) if c.kind == PAD]
 
-    def is_dangling(self, track: pcbnew.PCB_TRACK) -> bool:
-        own = self._data.items.get(int(track.this))
+    def is_dangling(self, track: Item) -> bool:
+        own = self._data.items.get(backend.get_connectivity_key(track))
         return False if own is None else self._data.is_dangling(own)
 
 
@@ -95,30 +90,30 @@ class KicadGeometry:
 
     name = "kicad"
 
-    def track(self, track: pcbnew.PCB_TRACK) -> Shape:
+    def track(self, track: Item) -> Shape:
         return _effective_shape(track)
 
-    def pad(self, pad: pcbnew.PAD) -> Shape:
+    def pad(self, pad: Item) -> Shape:
         return _effective_shape(pad)
 
-    def footprint_hull(self, footprint: pcbnew.FOOTPRINT) -> Optional[Shape]:
+    def footprint_hull(self, footprint: Item) -> Optional[Shape]:
         return footprint.GetBoundingHull()
 
     def collide(self, s1: Shape, s2: Shape, clearance: int = 0) -> bool:
         return s1.Collide(s2, clearance)
 
-    def pad_hit_test(
-        self, pad: pcbnew.PAD, shape: Shape, point: pcbnew.VECTOR2I
-    ) -> bool:
+    def pad_hit_test(self, pad: Item, shape: Shape, point: backend.Vector) -> bool:
         return pad.HitTest(point)
 
-    def connectivity(self, board: pcbnew.BOARD) -> KicadConnectivity:
+    def connectivity(self, board: Board) -> KicadConnectivity:
         return KicadConnectivity(board)
 
     def offset_outline(
         self, points: Sequence[Point], delta: int
     ) -> List[Tuple[int, int]]:
         """Grow (``delta`` > 0) or shrink a closed polygon, corners chamfered."""
+        import pcbnew  # noqa: PLC0415, not on KiCad 11
+
         line = pcbnew.SHAPE_LINE_CHAIN()
         for x, y in points:
             line.Append(int(x), int(y))
@@ -146,24 +141,25 @@ class PythonGeometry:
 
     name = "python"
 
-    def track(self, track: pcbnew.PCB_TRACK) -> Shape:
-        return track_shape(track)
+    def track(self, track: Item) -> Shape:
+        return backend.track_shape(track)
 
-    def pad(self, pad: pcbnew.PAD) -> Shape:
-        return pad_shape(pad)
+    def pad(self, pad: Item) -> Shape:
+        return backend.pad_shape(pad)
 
-    def footprint_hull(self, footprint: pcbnew.FOOTPRINT) -> Optional[Shape]:
-        return footprint_hull(footprint)
+    def footprint_hull(self, footprint: Item) -> Optional[Shape]:
+        points = backend.footprint_hull_points(footprint)
+        if len(points) < 3:  # noqa: PLR2004
+            return None
+        return geometry.Polygon(tuple(points))
 
     def collide(self, s1: Shape, s2: Shape, clearance: int = 0) -> bool:
         return geometry.collide(s1, s2, clearance)
 
-    def pad_hit_test(
-        self, pad: pcbnew.PAD, shape: Shape, point: pcbnew.VECTOR2I
-    ) -> bool:
+    def pad_hit_test(self, pad: Item, shape: Shape, point: backend.Vector) -> bool:
         return geometry.hit_test(shape, (point.x, point.y))
 
-    def connectivity(self, board: pcbnew.BOARD) -> PythonConnectivity:
+    def connectivity(self, board: Board) -> PythonConnectivity:
         return PythonConnectivity(board)
 
     def offset_outline(
