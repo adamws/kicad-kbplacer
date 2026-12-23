@@ -204,9 +204,11 @@ ban-relative-imports = "all"
 [tool.coverage.run]
 patch = ["subprocess"]
 relative_files = true
+# Must start with a wildcard, otherwise it is relative to the working directory of a process
+# and some tests start processes in other directories.
 omit = [
-  "kbplacer/_version.py",
-  "kbplacer/lzstring.py"
+  "*/kbplacer/_version.py",
+  "*/kbplacer/lzstring.py"
 ]
 
 [tool.hatch.envs.tools]
