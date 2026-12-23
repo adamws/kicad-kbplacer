@@ -26,7 +26,6 @@ from kbplacer.kle_serial import (
 from .board_api import Board, Point, load_board, wrap_board
 from .conftest import (
     KICAD_VERSION,
-    communicate,
     filter_kiacd10_errs,
     get_footprints_dir,
     save_and_render,
@@ -489,7 +488,7 @@ class TestStartIndexCli:
                 "--start-index": "5",
             },
         )
-        _, errs = communicate(p)
+        _, errs = p.communicate()
 
         if sys.platform != "darwin":
             assert filter_kiacd10_errs(errs) == ""

@@ -10,8 +10,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from kbplacer.kbplacer_plugin_action import KbplacerPluginAction
-
 from .conftest import pcbnew, requires_pcbnew
 
 logger = logging.getLogger(__name__)
@@ -21,6 +19,10 @@ pytestmark = requires_pcbnew("action plugins")
 
 @pytest.fixture()
 def kbplacer_plugin_action():
+    from kbplacer.kbplacer_plugin_action import (  # noqa: PLC0415
+        KbplacerPluginAction,
+    )
+
     action = KbplacerPluginAction()
     action.register()
     yield action

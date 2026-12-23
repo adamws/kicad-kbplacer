@@ -26,9 +26,8 @@ kbplacer itself is called inside of `with board.kbplacer() as kb`, see any test 
 `test_edge_generator.py` for an example. Do not import `pcbnew` in tests. When a test is
 about `pcbnew` itself, mark it with `requires_pcbnew`.
 
-kbplacer still uses `pcbnew`, so on KiCad 11 tests which need it end as expected failures
-(xfail) in the place where it is used for the first time. The end of the test output shows
-how many of them are left and which part of kbplacer they wait for.
+On KiCad 11 kbplacer keeps the board in its own objects (`kbplacer/backend/model.py`),
+`tests/board_api/model.py` gives tests access to them.
 
 ## Reference boards
 

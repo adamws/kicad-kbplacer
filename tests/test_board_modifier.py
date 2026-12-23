@@ -8,6 +8,7 @@ from typing import List, Tuple
 
 import pytest
 
+from kbplacer.backend import find_pad
 from kbplacer.board_modifier import (
     BoardModifier,
     duplicate_track,
@@ -269,9 +270,7 @@ def test_track_use_netclass_settings(tmpdir, request) -> None:
 
         modifier = BoardModifier(kb.board)
         for i in range(2):
-            modifier.route(
-                d1.FindPadByNumber(f"{i + 1}"), d2.FindPadByNumber(f"{i + 1}")
-            )
+            modifier.route(find_pad(d1, f"{i + 1}"), find_pad(d2, f"{i + 1}"))
 
     save_and_render(board, tmpdir, request)
 

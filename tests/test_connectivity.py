@@ -10,9 +10,9 @@ from typing import List
 
 import pytest
 
+from kbplacer.backend import connectivity_items
 from kbplacer.connectivity import PAD, TRACK, VIA, Connectivity, Item
 from kbplacer.geometry import Capsule, circle
-from kbplacer.swig_geometry import connectivity_items
 
 from .conftest import pcbnew
 from .test_geometry import (

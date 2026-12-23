@@ -21,6 +21,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import pytest
 
 from kbplacer import geometry as g
+from kbplacer.backend import footprint_hull_points
 from kbplacer.board_modifier import BoardModifier
 from kbplacer.edge_generator import build_board_outline_around_footprints
 from kbplacer.element_position import Side
@@ -31,7 +32,6 @@ from kbplacer.geometry_backend import (
     PythonGeometry,
     geometry_for,
 )
-from kbplacer.swig_geometry import footprint_hull_points
 
 from .board_api import Point, create_board
 from .board_snapshot import snapshot_board

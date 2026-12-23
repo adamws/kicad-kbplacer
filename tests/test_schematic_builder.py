@@ -22,7 +22,6 @@ from kbplacer.schematic_builder import can_create_schematic, create_key_matrix_s
 from .board_api import Net, load_board, wrap_board
 from .conftest import (
     KICAD_VERSION,
-    communicate,
     default_schematic_kwargs,
     filter_kiacd10_errs,
     generate_netlist,
@@ -205,7 +204,7 @@ class TestSchematicBuilderCli:
             },
             flags=["--create-pcb-file"],
         )
-        outs, errs = communicate(p)
+        outs, errs = p.communicate()
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -307,7 +306,7 @@ class TestSchematicBuilderCli:
                 "flat",
             ],
         )
-        outs, errs = communicate(p)
+        outs, errs = p.communicate()
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -402,7 +401,7 @@ class TestSchematicBuilderCli:
                 "flat",
             ],
         )
-        outs, errs = communicate(p)
+        outs, errs = p.communicate()
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -535,7 +534,7 @@ class TestSchematicBuilderCli:
                 "flat",
             ],
         )
-        outs, errs = communicate(p)
+        outs, errs = p.communicate()
 
         logger.info(f"Process stdout: {outs}")
         logger.info(f"Process stderr: {errs}")
@@ -619,7 +618,7 @@ class TestSchematicBuilderCli:
                 "--diode-footprint": diode_footprint,
             },
         )
-        _, errs = communicate(p)
+        _, errs = p.communicate()
 
         if sys.platform != "darwin":
             assert filter_kiacd10_errs(errs) == ""
@@ -654,7 +653,7 @@ class TestSchematicBuilderCli:
                 "--sch-file": str(schematic_file),
             },
         )
-        _, errs = communicate(p)
+        _, errs = p.communicate()
 
         assert f"File {schematic_file} already exist, aborting" in errs
         assert p.returncode == 1
@@ -680,7 +679,7 @@ class TestSchematicBuilderCli:
                 "--stabilizer-footprint": "SomeLib.pretty:Stabilizer_Cherry_MX_2u",
             },
         )
-        _, errs = communicate(p)
+        _, errs = p.communicate()
 
         assert (
             "Stabilizer footprint, if defined, must use size-templated definition"
@@ -705,7 +704,7 @@ class TestSchematicBuilderCli:
                 "--sch-file": str(schematic_file),
             },
         )
-        _, errs = communicate(p)
+        _, errs = p.communicate()
 
         assert "Matrix coordinates label missing or invalid" in errs
         assert p.returncode == 1
@@ -1464,7 +1463,7 @@ class TestStartIndexCli:
                 "--start-index": "5",
             },
         )
-        _, errs = communicate(p)
+        _, errs = p.communicate()
 
         if sys.platform != "darwin":
             assert filter_kiacd10_errs(errs) == ""

@@ -37,10 +37,10 @@ from kipy.geometry import Angle, PolyLine, Vector2
 from kipy.proto.board.board_commands_pb2 import BoardFlipDirection
 from kipy.proto.common.types import KiCadObjectType
 
+from kbplacer.backend import get_board_path, load_board, save_board
 from kbplacer.element_position import Side
 
 from ..kicad_version import KICAD_VERSION
-from ..pcbnew_stub import not_migrated
 from . import HEADLESS_SINCE
 from .interface import (
     Board,
@@ -499,28 +499,32 @@ class IpcBoard(Board):
     def kbplacer(self) -> Iterator[KbplacerView]:
         # also makes sure that KiCad accepts what the test prepared
         self._store()
-        if KICAD_VERSION >= HEADLESS_SINCE:
-            not_migrated("kbplacer changing a board")
-        import pcbnew  # noqa: PLC0415
-
-        # kbplacer still uses SWIG, give it the board in a file and take the result back
+        # kbplacer has its own connection to KiCad (SWIG before KiCad 11), give it the board
+        # in a file and take the result back
         path = self._api.new_file()
         shutil.copyfile(self._path, path)
         if self._project:
             shutil.copyfile(self._project, path.with_suffix(".kicad_pro"))
-        native = pcbnew.LoadBoard(str(path))
+        view = _view(path)
         try:
-            yield _swig_view(native)
+            yield view
         finally:
-            native.Save(str(path))
+            save_board(view.board, str(path))
             self._path = path
             self._from_test = False
             self._items = None
             self._api.server.release(self)
 
 
-def _swig_view(native: Any) -> KbplacerView:
+def _view(path: Path) -> KbplacerView:
+    if KICAD_VERSION >= HEADLESS_SINCE:
+        from .model import ModelKbplacerView  # noqa: PLC0415
+
+        return ModelKbplacerView(str(path))
+
     from .swig import SwigBoard, SwigKbplacerView  # noqa: PLC0415
+
+    native = load_board(str(path))
 
     class View(SwigKbplacerView):
         def item(self, item: Union[Footprint, Pad, Track]) -> Any:
@@ -570,8 +574,8 @@ class IpcBoardApi(BoardApi):
 
     def wrap_board(self, board: Any) -> Board:
         path = self.new_file()
-        name = board.GetFileName()
-        board.Save(str(path))
+        name = get_board_path(board)
+        save_board(board, str(path))
         return IpcBoard(
             self,
             path,

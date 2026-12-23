@@ -24,7 +24,7 @@ from kbplacer.kbplacer_dialog import (
 )
 from kbplacer.warning_dialog import WarningDialog
 
-from .conftest import communicate, get_screen_manager
+from .conftest import get_screen_manager
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +115,7 @@ def run_gui_test(tmpdir, screen_manager, window_name, gui_callback) -> None:
 
             is_ok = mgr.screenshot(window_name, f"{tmpdir}/report/screenshot.png")
             try:
-                outs, errs = communicate(p, "q\n", timeout=1)
+                outs, errs = p.communicate("q\n", timeout=1)
             except subprocess.TimeoutExpired:
                 logger.error("Process timeout expired")
                 p.kill()

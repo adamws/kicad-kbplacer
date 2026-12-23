@@ -18,7 +18,6 @@ import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from collections import Counter
 from html import escape
 from pathlib import Path
 from typing import Tuple, Union
@@ -32,7 +31,6 @@ if sys.platform == "win32":
 
 import svgpathtools
 
-from . import pcbnew_stub
 from .board_api import (
     Board,
     Footprint,
@@ -46,7 +44,6 @@ try:
 except ImportError:
     # KiCad >= 11 has no SWIG bindings
     pcbnew = None
-    pcbnew_stub.install()
 
 Numeric = Union[int, float]
 Box = Tuple[Numeric, Numeric, Numeric, Numeric]
@@ -76,40 +73,6 @@ def pytest_collection_modifyitems(items) -> None:
                 item.add_marker(
                     pytest.mark.xfail(reason="Failures on nightly version ignored")
                 )
-
-
-def pytest_collection_finish() -> None:
-    if pcbnew is None:
-        pcbnew_stub.PcbnewStub.importing = False
-
-
-def pytest_terminal_summary(terminalreporter) -> None:
-    """Progress of the migration to the IPC API"""
-    reasons = [r.wasxfail for r in terminalreporter.stats.get("xfailed", [])]
-    prefix = f"{pcbnew_stub.REASON}: "
-    # symbols do not matter here, they are in results of tests
-    todo = Counter(
-        r[r.index(prefix) + len(prefix) :].partition(" (")[0]
-        for r in reasons
-        if prefix in r
-    )
-    if todo:
-        terminalreporter.section(f"tests waiting for migration: {todo.total()}")
-        for what, count in todo.most_common():
-            terminalreporter.line(f"{count:5} {what}")
-
-
-def xfail_if_not_migrated(stderr: str) -> None:
-    """For kbplacer started as a separate process"""
-    if pcbnew is None and "No module named 'pcbnew'" in stderr:
-        pcbnew_stub.not_migrated("kbplacer as a process")
-
-
-def communicate(process: subprocess.Popen, *args, **kwargs) -> Tuple[str, str]:
-    """`Popen.communicate` for processes of kbplacer"""
-    stdout, stderr = process.communicate(*args, **kwargs)
-    xfail_if_not_migrated(stderr or "")
-    return stdout, stderr
 
 
 def pytest_configure(config) -> None:

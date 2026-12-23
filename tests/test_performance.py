@@ -12,6 +12,7 @@ from typing import List
 
 import pytest
 
+from kbplacer.backend import save_board
 from kbplacer.defaults import DEFAULT_DIODE_POSITION
 from kbplacer.element_position import ElementInfo, PositionOption
 from kbplacer.kbplacer_plugin import PluginSettings, run_board
@@ -114,7 +115,7 @@ def test_performance_65percent_all_features(
 
     def run_and_save(settings: PluginSettings) -> None:
         board = run_board(settings)
-        board.Save(settings.pcb_file_path)
+        save_board(board, settings.pcb_file_path)
 
     benchmark.pedantic(
         run_and_save,

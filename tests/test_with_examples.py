@@ -25,14 +25,12 @@ from .board_snapshot import (
 from .conftest import (
     KICAD_VERSION,
     assert_no_kicad_assertion_errors,
-    communicate,
     filter_kiacd10_errs,
     generate_drc,
     generate_render,
     get_footprints_dir,
     prepare_project_file,
     write_fp_lib_table,
-    xfail_if_not_migrated,
 )
 
 logger = logging.getLogger(__name__)
@@ -94,7 +92,7 @@ def kbplacer_process(
             stderr=subprocess.PIPE,
             text=True,
         )
-        _, stderr = communicate(p)
+        _, stderr = p.communicate()
         if p.returncode != 0:
             msg = "Switch placement failed"
             if stderr:
@@ -135,7 +133,7 @@ def kbplacer_gui_process(
             stdin=subprocess.PIPE,
             text=True,
         )
-        _, stderr = communicate(p)
+        _, stderr = p.communicate()
         if p.returncode != 0:
             msg = "Switch placement failed"
             if stderr:
@@ -846,6 +844,5 @@ def test_version(request, package_name, package_path) -> None:
     logger.info(f"Version: {p.stdout}")
     if request.config.getoption("--test-plugin-installation"):
         assert re.match(r"^0\.\d+(\.dev\d+)?(.*)?$", p.stdout)
-    xfail_if_not_migrated(p.stderr)
     p.stderr = filter_kiacd10_errs(p.stderr)
     assert p.stderr == ""
