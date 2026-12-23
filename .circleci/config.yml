@@ -562,6 +562,7 @@ workflows:
                 - 8.0.9-jammy
                 - 9.0.9-noble
                 - 10.0.9-resolute
+                - 11.0.0-rc1-resolute
       - run-schematic-generation-sanity-checks:
           matrix:
             parameters:

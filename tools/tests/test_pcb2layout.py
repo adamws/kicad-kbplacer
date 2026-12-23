@@ -26,23 +26,26 @@ from typing import List, Optional, Tuple
 
 import pytest
 
-pcbnew = pytest.importorskip("pcbnew")
-
 TOOLS_DIR = Path(__file__).parent.parent
 PROJECT_ROOT = TOOLS_DIR.parent
 for path in (TOOLS_DIR, PROJECT_ROOT):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+from kbplacer.kicad_version import KICAD_VERSION, USE_IPC  # noqa: E402
+
+pytest.importorskip("kipy" if USE_IPC else "pcbnew")
+
 import pcb2layout  # noqa: E402
 
-from kbplacer.board_modifier import KICAD_VERSION  # noqa: E402
+from kbplacer import backend  # noqa: E402
 from kbplacer.kle_serial import (  # noqa: E402
     Keyboard,
     MatrixAnnotatedKeyboard,
     get_keyboard,
     get_keyboard_from_file,
 )
+from kbplacer.units import to_mm  # noqa: E402
 
 TEST_FOOTPRINTS = PROJECT_ROOT / "tests" / "data" / "footprints" / "tests.pretty"
 EXAMPLES = PROJECT_ROOT / "examples"
@@ -252,14 +255,15 @@ def assert_same_layout(expected: Keyboard, actual: Keyboard, *, labels: bool) ->
 
 
 def footprint_poses(pcb_path: Path) -> List[Pose]:
-    board = pcbnew.LoadBoard(str(pcb_path))
+    board = backend.load_board(str(pcb_path))
     poses = []
-    for f in board.GetFootprints():
-        if not re.match(r"^(SW|ST)\d", f.GetReference()):
+    for f in backend.get_footprints(board):
+        if not re.match(r"^(SW|ST)\d", backend.get_reference(f)):
             continue
-        x, y = pcbnew.ToMM(f.GetPosition().x), pcbnew.ToMM(f.GetPosition().y)
-        orientation = _round(f.GetOrientationDegrees() % 360, 1) % 360
-        name = str(f.GetFPID().GetLibItemName())
+        position = backend.get_position(f)
+        x, y = to_mm(position.x), to_mm(position.y)
+        orientation = _round(backend.get_orientation(f) % 360, 1) % 360
+        name = backend.get_library_id(f).rpartition(":")[2]
         poses.append((x, y, orientation, name))
     min_x = min(p[0] for p in poses)
     min_y = min(p[1] for p in poses)
@@ -496,7 +500,7 @@ def test_examples_boards() -> None:
             EXAMPLES / "2x2-with-alternative-layout" / "via.json",
         ),
     ]:
-        board = pcbnew.LoadBoard(str(EXAMPLES / name / "keyboard-after.kicad_pcb"))
+        board = backend.load_board(str(EXAMPLES / name / "keyboard-after.kicad_pcb"))
         opts = pcb2layout.Options(matrix_labels=True)
         result = pcb2layout.reverse_engineer(board, opts)
         assert_same_layout(load(layout), result, labels=True)
@@ -548,18 +552,20 @@ def test_explicit_annotation(library, tmp_path) -> None:
     keyboard = load(KLE_LAYOUTS / "planck.json", annotate=True)
     pcb = generate_pcb(library, keyboard, tmp_path)
     result = reverse(pcb, "--explicit-annotation")
-    board = pcbnew.LoadBoard(str(pcb))
+    board = backend.load_board(str(pcb))
 
     def _center(key) -> Tuple[float, float]:
         return (19.05 * (key.x + key.width / 2), 19.05 * (key.y + key.height / 2))
 
     origin_key = result.keys[0]
-    origin = board.FindFootprintByReference(f"SW{origin_key.labels[10]}").GetPosition()
+    origin = backend.get_position(
+        backend.find_footprint(board, f"SW{origin_key.labels[10]}")
+    )
     for key in result.keys:
-        footprint = board.FindFootprintByReference(f"SW{key.labels[10]}")
-        position = footprint.GetPosition()
-        dx = pcbnew.ToMM(position.x - origin.x)
-        dy = pcbnew.ToMM(position.y - origin.y)
+        footprint = backend.find_footprint(board, f"SW{key.labels[10]}")
+        position = backend.get_position(footprint)
+        dx = to_mm(position.x - origin.x)
+        dy = to_mm(position.y - origin.y)
         cx, cy = _center(key)
         ox, oy = _center(origin_key)
         assert math.isclose(dx, cx - ox, abs_tol=0.01)
@@ -572,12 +578,12 @@ def test_switch_detection(library, tmp_path) -> None:
     # use non-standard references
     rewrite_pcb(pcb, [(r'"Reference" "SW(\d+)"', r'"Reference" "K\1"')])
     # add reset button which should not be considered a key
-    board = pcbnew.LoadBoard(str(pcb))
-    button = pcbnew.FootprintLoad(str(library), "D_SOD-323F")
-    button.SetFPID(pcbnew.LIB_ID("Button_Switch_SMD", "SW_SPST_TL3342"))
-    button.SetReference("SW1")
-    board.Add(button)
-    pcbnew.SaveBoard(str(pcb), board)
+    board = backend.load_board(str(pcb))
+    button = backend.load_footprint(str(library), "D_SOD-323F", "Button_Switch_SMD")
+    backend.set_reference(button, "SW1")
+    backend.add_item(board, button)
+    backend.save_board(board, str(pcb))
+    rewrite_pcb(pcb, [(r"(Button_Switch_SMD:)D_SOD-323F", r"\1SW_SPST_TL3342")])
 
     result = reverse(pcb, "--matrix-labels")
     assert_same_layout(keyboard, result, labels=True)
@@ -758,15 +764,17 @@ def test_hybrid_encoders(library, tmp_path) -> None:
 
 
 def _shuffle_switch_references(pcb_path: Path) -> None:
-    board = pcbnew.LoadBoard(str(pcb_path))
+    board = backend.load_board(str(pcb_path))
     switches = [
-        f for f in board.GetFootprints() if re.match(r"^SW\d+$", f.GetReference())
+        f
+        for f in backend.get_footprints(board)
+        if re.match(r"^SW\d+$", backend.get_reference(f))
     ]
-    references = [f.GetReference() for f in switches]
+    references = [backend.get_reference(f) for f in switches]
     random.Random(1).shuffle(references)
     for footprint, reference in zip(switches, references):
-        footprint.SetReference(reference)
-    pcbnew.SaveBoard(str(pcb_path), board)
+        backend.set_reference(footprint, reference)
+    backend.save_board(board, str(pcb_path))
 
 
 @pytest.mark.parametrize(
@@ -787,7 +795,7 @@ def test_verify_ignores_annotations_and_origin(
         library, keyboard, tmp_path, args=["--layout-offset", "37.3 -12.1"]
     )
     _shuffle_switch_references(pcb)
-    board = pcbnew.LoadBoard(str(pcb))
+    board = backend.load_board(str(pcb))
     opts = pcb2layout.Options(matrix_labels=labels)
     result = pcb2layout.reverse_engineer(board, opts)
     verification = pcb2layout.verify_layout(board, result, opts)
@@ -796,14 +804,20 @@ def test_verify_ignores_annotations_and_origin(
     assert (
         verification.original
         == verification.generated
-        == len([f for f in board.GetFootprints() if re.match(r"^SW", f.GetReference())])
+        == len(
+            [
+                f
+                for f in backend.get_footprints(board)
+                if re.match(r"^SW", backend.get_reference(f))
+            ]
+        )
     )
 
 
 def test_verify_score(library, tmp_path) -> None:
     keyboard = load(KLE_LAYOUTS / "planck.json", annotate=True)
     pcb = generate_pcb(library, keyboard, tmp_path)
-    board = pcbnew.LoadBoard(str(pcb))
+    board = backend.load_board(str(pcb))
     opts = pcb2layout.Options(matrix_labels=True)
     result = pcb2layout.reverse_engineer(board, opts)
     count = len(result.keys)
@@ -838,8 +852,8 @@ def test_verify_score(library, tmp_path) -> None:
 def test_verify_unselected_switches(library, tmp_path) -> None:
     keyboard = load(EXAMPLES / "2x2" / "kle-annotated.json")
     pcb = generate_pcb(library, keyboard, tmp_path)
-    board = pcbnew.LoadBoard(str(pcb))
-    board.FindFootprintByReference("SW4").SetReference("X4")
+    board = backend.load_board(str(pcb))
+    backend.set_reference(backend.find_footprint(board, "SW4"), "X4")
     opts = pcb2layout.Options(switch_pattern="SW{}")
     result = pcb2layout.reverse_engineer(board, opts)
     assert len(result.keys) == 3

@@ -28,7 +28,7 @@ to compare against the container memory limit.
 ## Reverse-engineering layout from PCB (pcb2layout)
 
 `pcb2layout.py` recovers KLE layout from existing `.kicad_pcb` file
-(requires KiCad's `pcbnew` python module):
+(requires KiCad):
 
 ```shell
 hatch run tools-pcbnew:pcb2layout --in keyboard.kicad_pcb --out layout.json --matrix-labels --verify
@@ -80,7 +80,7 @@ python tools/pcb2layout.py {args...}
 ## Testing
 
 ```shell
-$ hatch run tools:test                 # pcb2layout tests skipped when `pcbnew` not available
+$ hatch run tools:test                 # pcb2layout tests skipped when KiCad not available
 $ hatch run tools-pcbnew:test          # all tests
 $ hatch run tools:test -k layout2openscad --update-references
 ```
@@ -107,4 +107,4 @@ To convert `ergogen` layouts to KLE see [layout and format conversion script](..
 > [!WARNING]
 > Tools are not yet part of `kbplacer` package and are tested mostly by-hand.
 > To execute limited tests we have run `hatch run tools:test`
-> (`hatch run tools-pcbnew:test` to include `pcb2layout` tests, requires KiCad's `pcbnew` module).
+> (`hatch run tools-pcbnew:test` to include `pcb2layout` tests, requires KiCad).

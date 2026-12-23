@@ -32,9 +32,9 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-import pcbnew
-
+from kbplacer import backend
 from kbplacer.board_builder import BoardBuilder
+from kbplacer.board_modifier import Board, Footprint
 from kbplacer.defaults import DEFAULT_DIODE_POSITION
 from kbplacer.element_position import (
     ElementInfo,
@@ -44,6 +44,7 @@ from kbplacer.element_position import (
 )
 from kbplacer.key_placer import KeyPlacer
 from kbplacer.kle_serial import Key, Keyboard, MatrixAnnotatedKeyboard
+from kbplacer.units import to_mm
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,7 @@ class Stabilizer:
 
 @dataclass
 class Switch:
-    footprint: pcbnew.FOOTPRINT
+    footprint: Footprint
     reference: str
     annotation: str
     footprint_name: str
@@ -227,13 +228,13 @@ def width_from_name(name: str) -> Optional[float]:
     return None
 
 
-def _position_mm(item: pcbnew.BOARD_ITEM) -> Tuple[float, float]:
-    position = item.GetPosition()
-    return pcbnew.ToMM(position.x), pcbnew.ToMM(position.y)
+def _position_mm(item: Footprint) -> Tuple[float, float]:
+    position = backend.get_position(item)
+    return to_mm(position.x), to_mm(position.y)
 
 
-def _footprint_name(footprint: pcbnew.FOOTPRINT) -> str:
-    return str(footprint.GetFPID().GetLibItemName())
+def _footprint_name(footprint: Footprint) -> str:
+    return backend.get_library_id(footprint).rpartition(":")[2]
 
 
 def _reference_prefix(reference: str) -> str:
@@ -248,11 +249,11 @@ def _annotation(reference: str, pattern: Optional[re.Pattern]) -> str:
 
 
 def find_switch_footprints(
-    board: pcbnew.BOARD, opts: Options
-) -> Tuple[List[pcbnew.FOOTPRINT], Optional[re.Pattern]]:
+    board: Board, opts: Options
+) -> Tuple[List[Footprint], Optional[re.Pattern]]:
     """Find key switch footprints, either by user provided reference pattern
     and/or footprint name regex or by educated guess based on footprint names"""
-    footprints = list(board.GetFootprints())
+    footprints = list(backend.get_footprints(board))
     pattern = pattern_to_regex(opts.switch_pattern) if opts.switch_pattern else None
     name_regex = (
         re.compile(opts.switch_footprint_regex, re.IGNORECASE)
@@ -263,7 +264,7 @@ def find_switch_footprints(
     if pattern or name_regex:
         result = []
         for f in footprints:
-            if pattern and not pattern.match(f.GetReference()):
+            if pattern and not pattern.match(backend.get_reference(f)):
                 continue
             if name_regex and not name_regex.search(_footprint_name(f)):
                 continue
@@ -281,14 +282,14 @@ def find_switch_footprints(
         return by_name, None
 
     # nothing recognized by name, fallback to most common reference prefix
-    prefixes = Counter(_reference_prefix(f.GetReference()) for f in footprints)
+    prefixes = Counter(_reference_prefix(backend.get_reference(f)) for f in footprints)
     for prefix in FALLBACK_SWITCH_PREFIXES:
         if prefixes.get(prefix):
             pattern = pattern_to_regex(prefix + "{}")
             result = [
                 f
                 for f in footprints
-                if pattern.match(f.GetReference())
+                if pattern.match(backend.get_reference(f))
                 and not EXCLUDED_NAME_RE.search(_footprint_name(f))
             ]
             logger.info(
@@ -298,14 +299,14 @@ def find_switch_footprints(
     return [], None
 
 
-def _is_stabilizer(footprint: pcbnew.FOOTPRINT, pattern: Optional[re.Pattern]) -> bool:
+def _is_stabilizer(footprint: Footprint, pattern: Optional[re.Pattern]) -> bool:
     if pattern:
-        return bool(pattern.match(footprint.GetReference()))
+        return bool(pattern.match(backend.get_reference(footprint)))
     return bool(STABILIZER_NAME_RE.search(_footprint_name(footprint)))
 
 
 def find_stabilizers(
-    board: pcbnew.BOARD,
+    board: Board,
     switches: List[Switch],
     switch_pattern: Optional[re.Pattern],
     opts: Options,
@@ -319,16 +320,16 @@ def find_stabilizers(
     switch_refs = {s.reference for s in switches}
     stabilizers = [
         f
-        for f in board.GetFootprints()
-        if f.GetReference() not in switch_refs and _is_stabilizer(f, pattern)
+        for f in backend.get_footprints(board)
+        if backend.get_reference(f) not in switch_refs and _is_stabilizer(f, pattern)
     ]
     by_annotation = {s.annotation: s for s in switches}
     for f in stabilizers:
         stab = Stabilizer(
-            reference=f.GetReference(),
+            reference=backend.get_reference(f),
             footprint_name=_footprint_name(f),
             position=_position_mm(f),
-            orientation=f.GetOrientationDegrees(),
+            orientation=backend.get_orientation(f),
             name_width=width_from_name(_footprint_name(f)),
         )
         annotation = _annotation(stab.reference, pattern)
@@ -361,7 +362,7 @@ def is_hybrid_name(name: str) -> bool:
 
 
 def collect_switches(
-    footprints: List[pcbnew.FOOTPRINT],
+    footprints: List[Footprint],
     pattern: Optional[re.Pattern],
     hybrid_encoders: str = "alternative",
 ) -> List[Switch]:
@@ -375,12 +376,12 @@ def collect_switches(
         switches.append(
             Switch(
                 footprint=f,
-                reference=f.GetReference(),
-                annotation=_annotation(f.GetReference(), pattern),
+                reference=backend.get_reference(f),
+                annotation=_annotation(backend.get_reference(f), pattern),
                 footprint_name=name,
                 position=_position_mm(f),
-                orientation=f.GetOrientationDegrees(),
-                back=f.GetLayer() == pcbnew.B_Cu,
+                orientation=backend.get_orientation(f),
+                back=backend.is_flipped(f),
                 encoder=encoder,
                 hybrid=hybrid,
                 name_width=width_from_name(name),
@@ -408,30 +409,31 @@ def _matrix_pads_nets(switch: Switch) -> Set[str]:
     def _valid(net: str) -> bool:
         return bool(net) and not net.startswith("unconnected-")
 
-    pads = list(switch.footprint.Pads())
+    pads = list(backend.get_pads(switch.footprint))
     if switch.encoder or switch.hybrid:
-        encoder_pads = [p for p in pads if p.GetNumber() in ("S1", "S2")]
+        encoder_pads = [p for p in pads if backend.get_pad_number(p) in ("S1", "S2")]
         if encoder_pads:
             pads = encoder_pads
-    nets = {p.GetNetname() for p in pads if _valid(p.GetNetname())}
+    nets = {backend.get_net_name(p) for p in pads if _valid(backend.get_net_name(p))}
     if len(nets) > 2:
         nets = {
-            p.GetNetname()
+            backend.get_net_name(p)
             for p in pads
-            if p.GetNumber() in ("1", "2") and _valid(p.GetNetname())
+            if backend.get_pad_number(p) in ("1", "2")
+            and _valid(backend.get_net_name(p))
         }
     return nets
 
 
 def resolve_matrix_positions(
-    board: pcbnew.BOARD, switches: List[Switch], opts: Options
+    board: Board, switches: List[Switch], opts: Options
 ) -> Dict[str, Tuple[str, str]]:
     """Find (row, column) matrix position of each switch based on netlist"""
     diode_pattern = pattern_to_regex(opts.diode_pattern) if opts.diode_pattern else None
     switch_refs = {s.reference for s in switches}
 
-    def _is_diode(f: pcbnew.FOOTPRINT) -> bool:
-        reference = f.GetReference()
+    def _is_diode(f: Footprint) -> bool:
+        reference = backend.get_reference(f)
         if reference in switch_refs:
             return False
         if diode_pattern:
@@ -443,12 +445,16 @@ def resolve_matrix_positions(
 
     footprints_by_net: Dict[str, Set[str]] = defaultdict(set)
     diode_nets: Dict[str, Set[str]] = {}
-    for f in board.GetFootprints():
-        nets = {p.GetNetname() for p in f.Pads() if p.GetNetname()}
+    for f in backend.get_footprints(board):
+        nets = {
+            backend.get_net_name(p)
+            for p in backend.get_pads(f)
+            if backend.get_net_name(p)
+        }
         for net in nets:
-            footprints_by_net[net].add(f.GetReference())
+            footprints_by_net[net].add(backend.get_reference(f))
         if _is_diode(f):
-            diode_nets[f.GetReference()] = nets
+            diode_nets[backend.get_reference(f)] = nets
 
     row_re = net_pattern_to_regex(opts.row_pattern) if opts.row_pattern else None
     column_re = (
@@ -1349,7 +1355,7 @@ def _check_layout_options_anchors(keys: List[PlacedKey]) -> None:
             )
 
 
-def reverse_engineer(board: pcbnew.BOARD, opts: Options) -> Keyboard:
+def reverse_engineer(board: Board, opts: Options) -> Keyboard:
     footprints, switch_pattern = find_switch_footprints(board, opts)
     if not footprints:
         msg = (
@@ -1603,7 +1609,7 @@ def create_verification_board(
     keyboard: Keyboard,
     opts: Options,
     orientation: float,
-) -> pcbnew.BOARD:
+) -> Board:
     """Create PCB out of layout using kbplacer"""
     with tempfile.TemporaryDirectory(prefix="pcb2layout-") as directory:
         library = _write_verification_library(directory)
@@ -1808,7 +1814,7 @@ def match_footprints(
 
 
 def verify_layout(
-    board: pcbnew.BOARD,
+    board: Board,
     keyboard: Keyboard,
     opts: Options,
     tolerance: float = 0.02,
@@ -1832,14 +1838,14 @@ def verify_layout(
         )
     generated = [
         FootprintPose(
-            reference=f.GetReference(),
+            reference=backend.get_reference(f),
             position=_position_mm(f),
             orientation=normalize_angle(
-                generated_reference - f.GetOrientationDegrees()
+                generated_reference - backend.get_orientation(f)
             ),
             encoder=_footprint_name(f) == "encoder",
         )
-        for f in generated_board.GetFootprints()
+        for f in backend.get_footprints(generated_board)
         if _footprint_name(f) in ("switch", "encoder")
     ]
     generated.sort(key=lambda p: natural_key(p.reference))
@@ -1852,7 +1858,7 @@ def verify_layout(
         guessed, _ = find_switch_footprints(board, Options())
         selected = {s.reference for s in switches}
         result.unselected = sorted(
-            {f.GetReference() for f in guessed} - selected, key=natural_key
+            {backend.get_reference(f) for f in guessed} - selected, key=natural_key
         )
     return result
 
@@ -2082,10 +2088,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_board(path: str) -> Optional[pcbnew.BOARD]:
+def load_board(path: str) -> Optional[Board]:
     try:
-        board = pcbnew.LoadBoard(path)
-    except Exception as e:  # noqa: BLE001, pcbnew raises IO_ERROR variants
+        board = backend.load_board(path)
+    except Exception as e:  # noqa: BLE001, SWIG raises IO_ERROR variants
         logger.debug("Board loading failed", exc_info=True)
         logger.error(f"Could not load {path}: {e}")
         return None
