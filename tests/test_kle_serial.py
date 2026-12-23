@@ -1121,7 +1121,7 @@ def test_utf8_label(request) -> None:
 
     logger.info(f"Preferred encoding: {locale.getpreferredencoding()}")
     if sys.version_info >= (3, 11):
-        logger.info(f"Encoding: {locale.getencoding()}")
+        logger.info(f"Encoding: {locale.getencoding()}")  # novermin
 
     keyboard = get_keyboard_from_file(layout_path)
     assert len(keyboard.keys) == 1

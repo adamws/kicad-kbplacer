@@ -154,6 +154,7 @@ dependencies = [
   "black>=24.4.2",
   "mypy>=1.0.0",
   "ruff>=0.5.3",
+  "vermin==1.9.3",
 ]
 [tool.hatch.envs.lint.scripts]
 typing = "mypy --install-types --non-interactive {args:kbplacer tests}"
@@ -166,9 +167,15 @@ fmt = [
   "ruff check --fix --output-format=concise {args:.}",
   "style",
 ]
+# KiCad for macOS comes with python 3.9. Vermin does not recognize `X | Y` types
+python-version = [
+  "vermin --no-tips --violations --target=3.9- {args:kbplacer kicad11 tests tools}",
+  "ruff check --isolated --target-version=py39 --select=FA102 {args:kbplacer kicad11 tests tools}",
+]
 all = [
   "style",
   "typing",
+  "python-version",
 ]
 
 [tool.black]

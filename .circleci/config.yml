@@ -363,6 +363,16 @@ jobs:
           name: Check auth
           command: |
             gh auth status && gh api user --silent
+  check-python-version:
+    docker:
+      - image: cimg/python:3.11
+    steps:
+      - checkout
+      - run:
+          name: Check if code works with the oldest supported python
+          command: |
+            pip install hatch
+            hatch run lint:python-version
   create-pcm-package:
     docker:
       - image: cimg/python:3.11
@@ -525,6 +535,7 @@ workflows:
     max_auto_reruns: 3
     jobs:
       - check-github-cli
+      - check-python-version
       - test-linux:
           matrix:
             parameters:
