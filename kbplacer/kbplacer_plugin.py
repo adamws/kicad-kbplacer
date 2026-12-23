@@ -7,9 +7,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-import pcbnew
-
+from .backend import load_board
 from .board_builder import BoardBuilder
+from .board_modifier import Board
 from .edge_generator import build_board_outline
 from .element_position import ElementInfo, PositionOption
 from .kbplacer_dialog import WindowState
@@ -94,7 +94,7 @@ def run_schematic(settings: PluginSettings):
         )
 
 
-def run_board(settings: PluginSettings) -> pcbnew.BOARD:
+def run_board(settings: PluginSettings) -> Board:
     if settings.create_pcb_file:
         builder = BoardBuilder(
             settings.pcb_file_path,
@@ -113,7 +113,7 @@ def run_board(settings: PluginSettings) -> pcbnew.BOARD:
             skip_led_decoupling=settings.skip_led_decoupling,
         )
     else:
-        board = pcbnew.LoadBoard(settings.pcb_file_path)
+        board = load_board(settings.pcb_file_path)
 
     placer = KeyPlacer(board)
     placer.run(
@@ -142,7 +142,7 @@ def run_board(settings: PluginSettings) -> pcbnew.BOARD:
     return board
 
 
-def run_from_gui(pcb_file_path: str, state: WindowState) -> pcbnew.BOARD:
+def run_from_gui(pcb_file_path: str, state: WindowState) -> Board:
     """Same as 'run' but with additional WindowState to PluginSettings translation"""
     if not state.enable_diode_placement:
         state.diode_info.position_option = PositionOption.UNCHANGED

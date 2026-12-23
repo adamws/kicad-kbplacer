@@ -63,8 +63,7 @@ def get_default(board_path: str) -> PluginSettings:
 
 @pytest.fixture
 def cli_isolation(monkeypatch):
-    monkeypatch.setattr("kbplacer.__main__.pcbnew.Refresh", MagicMock())
-    monkeypatch.setattr("kbplacer.__main__.pcbnew.SaveBoard", MagicMock())
+    monkeypatch.setattr("kbplacer.__main__.save_board", MagicMock())
 
     def mock_exit(*args, **kwargs):
         raise ExitTest(*args, **kwargs)

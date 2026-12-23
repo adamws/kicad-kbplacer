@@ -8,10 +8,10 @@ import logging
 import os
 from collections import defaultdict
 from string import ascii_lowercase
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-import pcbnew
-
+from . import backend
+from .board_modifier import Board, Footprint
 from .builders_commons import matrix_net_name, uses_stabilizer
 from .footprint_loader import (
     FootprintIdentifier,
@@ -19,7 +19,6 @@ from .footprint_loader import (
     SwitchFootprintLoader,
     load_footprint,
 )
-from .kicad_version import KICAD_VERSION
 from .kle_serial import (
     Key,
     MatrixAnnotatedKeyboard,
@@ -87,96 +86,91 @@ class BoardBuilder:
             FootprintIdentifier.from_str(cap_footprint) if cap_footprint else None
         )
 
-        # use `NewBoard` over `CreateNewBoard` because it respects netclass
-        # settings from .kicad_pro file if it already exist
-        self.board = pcbnew.NewBoard(pcb_file_path)
-        self.nets: dict[str, pcbnew.NETINFO_ITEM] = {}
-        self.net_info = self.board.GetNetInfo()
+        self.board = backend.create_board(os.fspath(pcb_file_path))
+        self.nets: Dict[str, Any] = {}
 
-    def _add_footprint(self, footprint: pcbnew.FOOTPRINT) -> pcbnew.FOOTPRINT:
-        logger.info(f"Add {footprint.GetReference()} footprint")
-        self.board.Add(footprint)
+    def _add_footprint(self, footprint: Footprint) -> Footprint:
+        logger.info(f"Add {backend.get_reference(footprint)} footprint")
+        backend.add_item(self.board, footprint)
         return footprint
 
-    def _add_switch_footprint(
-        self, ref: str, key: Optional[Key] = None
-    ) -> pcbnew.FOOTPRINT:
+    def _add_switch_footprint(self, ref: str, key: Optional[Key] = None) -> Footprint:
         fp = self.switch_footprint.load(key=key)
-        fp.SetReference(ref)
-        fp.SetValue("SW_Push")
+        backend.set_reference(fp, ref)
+        backend.set_value(fp, "SW_Push")
         return self._add_footprint(fp)
 
-    def _add_diode_footprint(self, ref: str) -> pcbnew.FOOTPRINT:
+    def _add_diode_footprint(self, ref: str) -> Footprint:
         # Diodes don't need variable width - load directly
         fp = load_footprint(
             self.diode_footprint.library_path,
             self.diode_footprint.footprint_name,
         )
-        fp.SetReference(ref)
-        fp.SetValue("D")
+        backend.set_reference(fp, ref)
+        backend.set_value(fp, "D")
         return self._add_footprint(fp)
 
     def _add_stabilizer_footprint(
         self, ref: str, key: Optional[Key] = None
-    ) -> Optional[pcbnew.FOOTPRINT]:
+    ) -> Optional[Footprint]:
         if self.stabilizer_footprint:
             fp = self.stabilizer_footprint.load(key=key)
             if fp is None:
                 # No suitable stabilizer footprint for this key size; skip it.
                 return None
-            fp.SetReference(ref)
-            fp.SetValue("SW_stab")
+            backend.set_reference(fp, ref)
+            backend.set_value(fp, "SW_stab")
             return self._add_footprint(fp)
         return None
 
-    def _add_encoder_footprint(self, ref: str) -> pcbnew.FOOTPRINT:
+    def _add_encoder_footprint(self, ref: str) -> Footprint:
         fp = load_footprint(
             self.encoder_footprint.library_path,
             self.encoder_footprint.footprint_name,
         )
-        fp.SetReference(ref)
-        fp.SetValue("RotaryEncoder_Switch")
+        backend.set_reference(fp, ref)
+        backend.set_value(fp, "RotaryEncoder_Switch")
         return self._add_footprint(fp)
 
-    def _add_led_footprint(self, ref: str) -> pcbnew.FOOTPRINT:
+    def _add_led_footprint(self, ref: str) -> Footprint:
         fp = load_footprint(
             self.led_footprint.library_path,
             self.led_footprint.footprint_name,
         )
         for pad in (LED_GND_PAD, LED_DIN_PAD, LED_VCC_PAD, LED_DOUT_PAD):
-            if not fp.FindPadByNumber(pad):
+            if not backend.find_pad(fp, pad):
                 msg = (
                     f"LED footprint {self.led_footprint.footprint_name} is missing "
                     f"pad '{pad}'; only SK6812MINI-E-pinout-compatible footprints "
                     "(pads 1=GND, 2=DIN, 3=VCC, 4=DOUT) are supported"
                 )
                 raise RuntimeError(msg)
-        fp.SetReference(ref)
-        fp.SetValue("SK6812MINI-E")
+        backend.set_reference(fp, ref)
+        backend.set_value(fp, "SK6812MINI-E")
         return self._add_footprint(fp)
 
-    def _add_capacitor_footprint(self, ref: str) -> pcbnew.FOOTPRINT:
+    def _add_capacitor_footprint(self, ref: str) -> Footprint:
         fp = load_footprint(
             self.cap_footprint.library_path,
             self.cap_footprint.footprint_name,
         )
         for pad in (CAP_VCC_PAD, CAP_GND_PAD):
-            if not fp.FindPadByNumber(pad):
+            if not backend.find_pad(fp, pad):
                 msg = (
                     f"Capacitor footprint {self.cap_footprint.footprint_name} is "
                     f"missing pad '{pad}'; a generic 2-pad passive footprint "
                     "is required"
                 )
                 raise RuntimeError(msg)
-        fp.SetReference(ref)
-        fp.SetValue("C")
+        backend.set_reference(fp, ref)
+        backend.set_value(fp, "C")
         return self._add_footprint(fp)
 
     @staticmethod
     def _set_pads_net(
-        fp: pcbnew.FOOTPRINT,
+        fp: Footprint,
         number: str,
-        net: pcbnew.NETINFO_ITEM,
+        net: Any,
         pin_function: str,
     ) -> None:
         """Assign `net` to every pad numbered `number`.
@@ -185,13 +179,13 @@ class BoardBuilder:
         hybrid MX/Alps or reversible switches), all of them belong to the same
         net (this is what KiCad's netlist update does too).
         """
-        for pad in fp.Pads():
-            if pad.GetNumber() == number:
-                pad.SetNet(net)
-                pad.SetPinFunction(pin_function)
+        for pad in backend.get_pads(fp):
+            if backend.get_pad_number(pad) == number:
+                backend.set_net(pad, net)
+                backend.set_pin_function(pad, pin_function)
 
     @staticmethod
-    def _matrix_pad_numbers(fp: pcbnew.FOOTPRINT) -> Tuple[str, str]:
+    def _matrix_pad_numbers(fp: Footprint) -> Tuple[str, str]:
         """Return the ordered (column-side, diode-side) matrix pad numbers
         of a switch or encoder footprint.
 
@@ -200,12 +194,12 @@ class BoardBuilder:
         instead of assumed. Encoder naming is checked first because an encoder
         may also expose numerically named rotary pads.
         """
-        if fp.FindPadByNumber("S1") and fp.FindPadByNumber("S2"):
+        if backend.find_pad(fp, "S1") and backend.find_pad(fp, "S2"):
             return ("S1", "S2")
-        if fp.FindPadByNumber("1") and fp.FindPadByNumber("2"):
+        if backend.find_pad(fp, "1") and backend.find_pad(fp, "2"):
             return ("1", "2")
         msg = (
-            f"Cannot determine matrix pads of footprint {fp.GetReference()}; "
+            f"Cannot determine matrix pads of footprint {backend.get_reference(fp)}; "
             "expected pads '1'/'2' (switch) or 'S1'/'S2' (encoder)"
         )
         raise RuntimeError(msg)
@@ -247,17 +241,17 @@ class BoardBuilder:
         din_net = self._add_or_get_net(din_net_name)
         dout_net = self._add_or_get_net(dout_net_name)
 
-        led.FindPadByNumber(LED_GND_PAD).SetNet(gnd_net)
-        led.FindPadByNumber(LED_DIN_PAD).SetNet(din_net)
-        led.FindPadByNumber(LED_VCC_PAD).SetNet(vcc_net)
-        led.FindPadByNumber(LED_DOUT_PAD).SetNet(dout_net)
+        backend.set_net(backend.find_pad(led, LED_GND_PAD), gnd_net)
+        backend.set_net(backend.find_pad(led, LED_DIN_PAD), din_net)
+        backend.set_net(backend.find_pad(led, LED_VCC_PAD), vcc_net)
+        backend.set_net(backend.find_pad(led, LED_DOUT_PAD), dout_net)
 
         if not skip_led_decoupling:
             cap = self._add_capacitor_footprint(f"C{current_ref}")
-            cap.FindPadByNumber(CAP_VCC_PAD).SetNet(vcc_net)
-            cap.FindPadByNumber(CAP_GND_PAD).SetNet(gnd_net)
+            backend.set_net(backend.find_pad(cap, CAP_VCC_PAD), vcc_net)
+            backend.set_net(backend.find_pad(cap, CAP_GND_PAD), gnd_net)
 
-    def _add_or_get_net(self, netname: str) -> pcbnew.NETINFO_ITEM:
+    def _add_or_get_net(self, netname: str) -> Any:
         """Add new net with netname if it does not exist already
         or return if it does exist
 
@@ -267,12 +261,8 @@ class BoardBuilder:
         if netname in self.nets:
             net = self.nets[netname]
         else:
-            # Use -1 for netcode - it will be auto-assigned when added to board
-            net = pcbnew.NETINFO_ITEM(self.board, netname, -1)
-            if KICAD_VERSION < (8, 0, 0):
-                self.net_info.AppendNet(net)
             logger.info(f"Add {netname} net")
-            self.board.Add(net)
+            net = backend.create_net(self.board, netname)
             self.nets[netname] = net
         return net
 
@@ -284,7 +274,7 @@ class BoardBuilder:
         start_index: int = 1,
         create_leds: bool = False,
         skip_led_decoupling: bool = False,
-    ) -> pcbnew.BOARD:
+    ) -> Board:
         # A negative start index is the "unset" sentinel used by `ElementInfo`
         # (see element_position.py); mirror the key placer and fall back to 1.
         if start_index < 0:
@@ -345,7 +335,7 @@ class BoardBuilder:
 
         # Second pass: create footprints and assign nets
         current_ref = start_index
-        progress: Dict[Tuple[str, str], List[pcbnew.FOOTPRINT]] = defaultdict(list)
+        progress: Dict[Tuple[str, str], List[Footprint]] = defaultdict(list)
         for k, position in zip(keys, positions):
             row, column = position
             if position not in progress:
@@ -415,7 +405,7 @@ class BoardBuilder:
                 default_fp = footprints[0]
 
                 suffix = ascii_lowercase[len(footprints) - 1]
-                reference = default_fp.GetReference() + suffix
+                reference = backend.get_reference(default_fp) + suffix
                 if k.sm == "rot_ec11":
                     if not self.encoder_footprint:
                         msg = "Encoder footprint not configured but layout contains encoder keys"
@@ -434,10 +424,10 @@ class BoardBuilder:
                 default_pads = self._matrix_pad_numbers(default_fp)
                 new_pads = self._matrix_pad_numbers(fp)
                 for default_number, new_number in zip(default_pads, new_pads):
-                    default_pad = default_fp.FindPadByNumber(default_number)
+                    default_pad = backend.find_pad(default_fp, default_number)
                     if default_pad:
                         self._set_pads_net(
-                            fp, new_number, default_pad.GetNet(), new_number
+                            fp, new_number, backend.get_net(default_pad), new_number
                         )
 
                 progress[position].append(fp)

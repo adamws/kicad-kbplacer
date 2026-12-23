@@ -9,9 +9,8 @@ import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
-import pcbnew
-
-from .kicad_version import KICAD_VERSION
+from . import backend
+from .board_modifier import Footprint
 from .kle_serial import Key, is_iso_enter
 
 logger = logging.getLogger(__name__)
@@ -49,29 +48,17 @@ def library_name_from_path(library_path: str) -> str:
     return library_dir
 
 
-def load_footprint(lib_name: str, fp_name: str) -> pcbnew.FOOTPRINT:
-    # The pcbnew.FootprintLoad leaks memory [1].
-    # Treating all versions before 10.0.0 but after introduction
-    # of PCB_IO_KICAD_SEXPR as potentially broken
-    # [1] https://gitlab.com/kicad/code/kicad/-/issues/22526
-    if KICAD_VERSION >= (8, 0, 0) and KICAD_VERSION < (10, 0, 0):
-        sexpr = pcbnew.PCB_IO_KICAD_SEXPR()
-        fp = sexpr.FootprintLoad(lib_name, fp_name)
-    else:
-        fp = pcbnew.FootprintLoad(lib_name, fp_name)
-
-    if fp is None:
-        msg = f"Unable to load footprint: {lib_name}:{fp_name}"
-        raise RuntimeError(msg)
-
-    # FootprintLoad leaves the library nickname of the FPID empty, so the board
+def load_footprint(lib_name: str, fp_name: str) -> Footprint:
+    # KiCad leaves the library nickname of loaded footprint empty, so the board
     # footprint would be identified as just ``fp_name``. The schematic symbol's
     # Footprint field is ``LibraryName:fp_name`` (see
     # ``FootprintIdentifier.format_for_schematic``), so without the nickname the
-    # schematic-parity DRC reports a ``footprint_symbol_mismatch``. Set the FPID
-    # nickname using the same library-name derivation the schematic uses so the
-    # two always agree.
-    fp.SetFPID(pcbnew.LIB_ID(library_name_from_path(lib_name), fp_name))
+    # schematic-parity DRC reports a ``footprint_symbol_mismatch``. Use the same
+    # library-name derivation the schematic uses so the two always agree.
+    fp = backend.load_footprint(lib_name, fp_name, library_name_from_path(lib_name))
+    if fp is None:
+        msg = f"Unable to load footprint: {lib_name}:{fp_name}"
+        raise RuntimeError(msg)
 
     return fp
 
@@ -294,7 +281,7 @@ class SwitchFootprintLoader:
     - Discovering available widths from library
     - Fallback to 1.0u when requested width unavailable
     - ISO Enter special case handling
-    - Loading footprints via pcbnew API
+    - Loading footprints from the library
     """
 
     def __init__(self, identifier_str: str) -> None:
@@ -310,13 +297,13 @@ class SwitchFootprintLoader:
         self.identifier = FootprintIdentifier.from_str(identifier_str)
         self._discovery: Optional[SwitchFootprintDiscovery] = None
 
-    def load(self, key: Optional[Key] = None) -> pcbnew.FOOTPRINT:
+    def load(self, key: Optional[Key] = None) -> Footprint:
         """Load footprint for given key.
 
         Logic:
         1. Check if key is ISO Enter and use dedicated footprint if available
         2. If identifier is template, discover and use appropriate width
-        3. Load footprint using pcbnew.FootprintLoad()
+        3. Load footprint
 
         Args:
             key: Optional Key object for width and ISO Enter detection
@@ -446,7 +433,7 @@ class StabilizerFootprintLoader(SwitchFootprintLoader):
             )
             raise ValueError(msg)
 
-    def load(self, key: Optional[Key] = None) -> Optional[pcbnew.FOOTPRINT]:  # type: ignore[override]
+    def load(self, key: Optional[Key] = None) -> Optional[Footprint]:  # type: ignore[override]
         """Load stabilizer footprint for the given key.
 
         Unlike the base loader, returns None when no suitable footprint can be

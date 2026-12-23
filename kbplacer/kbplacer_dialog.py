@@ -1348,6 +1348,7 @@ def load_window_state_from_log(filepath: str) -> WindowState:
 if __name__ == "__main__":
     import argparse
 
+    from .backend import save_board
     from .dialog_helper import show_with_test_support
     from .kbplacer_plugin import run_from_gui
 
@@ -1383,8 +1384,5 @@ if __name__ == "__main__":
 
         print("exit ok")
     else:
-        import pcbnew
-
         board = run_from_gui(args.pcb_file, initial_state)
-        pcbnew.Refresh()
-        pcbnew.SaveBoard(args.pcb_file, board)
+        save_board(board, args.pcb_file)

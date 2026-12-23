@@ -9,9 +9,8 @@ import sys
 from pathlib import Path
 from typing import List
 
-import pcbnew
-
 from . import __version__
+from .backend import save_board
 from .defaults import DEFAULT_DIODE_POSITION, ZERO_POSITION
 from .element_position import ElementInfo, ElementPosition, PositionOption, Side
 from .footprint_loader import FootprintIdentifier
@@ -763,9 +762,7 @@ def app() -> None:
 
     if pcb_file_path:
         board = run_board(settings)
-
-        pcbnew.Refresh()
-        pcbnew.SaveBoard(pcb_file_path, board)
+        save_board(board, pcb_file_path)
 
     logging.shutdown()
 

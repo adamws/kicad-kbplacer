@@ -61,7 +61,8 @@ def _parse_version(version: str) -> Tuple[int, ...]:
     return tuple(map(int, match.groups())) if match else ()
 
 
-KICAD_VERSION = _parse_version(_version_string())
+KICAD_VERSION_STRING = _version_string().strip()
+KICAD_VERSION = _parse_version(KICAD_VERSION_STRING)
 if KICAD_VERSION == ():
     logger.warning("Could not determine KiCad version")
 

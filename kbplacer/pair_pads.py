@@ -30,9 +30,11 @@ import json
 import sys
 from typing import Any, Dict, List, Optional
 
-import pcbnew
-
+from . import backend
+from .backend import Vector
 from .board_modifier import (
+    Board,
+    Footprint,
     get_orientation,
     get_position,
     position_in_rotated_coordinates,
@@ -42,13 +44,14 @@ from .board_modifier import (
 from .element_position import ElementPosition, Side
 from .footprint_loader import FootprintIdentifier, load_footprint
 from .key_placer import KeyPlacer
+from .kicad_version import KICAD_VERSION_STRING
 
 SWITCH_REFERENCE = "SW1"
 DIODE_REFERENCE = "D1"
 NETS = {("SW", "1"): "COL", ("D", "1"): "ROW", ("SW", "2"): "SW_D", ("D", "2"): "SW_D"}
 
 
-def load_footprint_by_identifier(identifier: str) -> pcbnew.FOOTPRINT:
+def load_footprint_by_identifier(identifier: str) -> Footprint:
     """Load footprint from `LIBRARY_PATH:NAME` identifier."""
     parsed = FootprintIdentifier.from_str(identifier)
     return load_footprint(parsed.library_path, parsed.footprint_name)
@@ -70,24 +73,23 @@ def build_pair_board(
     diode_position: ElementPosition,
     switch_rotation: float = 0,
     switch_side: Side = Side.FRONT,
-) -> pcbnew.BOARD:
-    board = pcbnew.CreateEmptyBoard()
+) -> Board:
+    board = backend.create_board()
     switch = load_footprint_by_identifier(switch_footprint)
-    switch.SetReference(SWITCH_REFERENCE)
+    backend.set_reference(switch, SWITCH_REFERENCE)
     diode = load_footprint_by_identifier(diode_footprint)
-    diode.SetReference(DIODE_REFERENCE)
-    board.Add(switch)
-    board.Add(diode)
+    backend.set_reference(diode, DIODE_REFERENCE)
+    backend.add_item(board, switch)
+    backend.add_item(board, diode)
 
-    nets: Dict[str, pcbnew.NETINFO_ITEM] = {}
+    nets: Dict[str, Any] = {}
     for prefix, footprint in (("SW", switch), ("D", diode)):
-        for pad in footprint.Pads():
-            netname = NETS.get((prefix, pad.GetNumber()))
+        for pad in backend.get_pads(footprint):
+            netname = NETS.get((prefix, backend.get_pad_number(pad)))
             if netname:
                 if netname not in nets:
-                    nets[netname] = pcbnew.NETINFO_ITEM(board, netname, -1)
-                    board.Add(nets[netname])
-                pad.SetNet(nets[netname])
+                    nets[netname] = backend.create_net(board, netname)
+                backend.set_net(pad, nets[netname])
 
     if switch_side == Side.BACK:
         set_side(switch, Side.BACK)
@@ -99,30 +101,14 @@ def build_pair_board(
     return board
 
 
-def _orientation(item: pcbnew.BOARD_ITEM) -> float:
-    orientation = item.GetOrientation()
-    if hasattr(orientation, "AsDegrees"):
-        return orientation.AsDegrees()
-    return orientation / 10  # KiCad 6 uses tenths of degree
-
-
-def _pad_attribute(pad: pcbnew.PAD) -> str:
-    return {
-        pcbnew.PAD_ATTRIB_PTH: "PTH",
-        pcbnew.PAD_ATTRIB_SMD: "SMD",
-        pcbnew.PAD_ATTRIB_CONN: "CONN",
-        pcbnew.PAD_ATTRIB_NPTH: "NPTH",
-    }.get(pad.GetAttribute(), str(pad.GetAttribute()))
-
-
-def dump_pair_pads(board: pcbnew.BOARD) -> Dict[str, Any]:
+def dump_pair_pads(board: Board) -> Dict[str, Any]:
     """Describe pads of a board made by `build_pair_board`."""
-    switch = board.FindFootprintByReference(SWITCH_REFERENCE)
+    switch = backend.find_footprint(board, SWITCH_REFERENCE)
     origin = get_position(switch)
     switch_orientation = get_orientation(switch)
 
-    def _positions(point: pcbnew.VECTOR2I) -> Dict[str, Dict[str, int]]:
-        relative = pcbnew.VECTOR2I(point.x - origin.x, point.y - origin.y)
+    def _positions(point: Vector) -> Dict[str, Dict[str, int]]:
+        relative = Vector(point.x - origin.x, point.y - origin.y)
         local = relative
         if switch_orientation:
             local = position_in_rotated_coordinates(relative, -switch_orientation)
@@ -131,26 +117,28 @@ def dump_pair_pads(board: pcbnew.BOARD) -> Dict[str, Any]:
             "board": {"x_nm": int(relative.x), "y_nm": int(relative.y)},
         }
 
-    def _local_orientation(item: pcbnew.BOARD_ITEM) -> float:
-        return round((_orientation(item) - switch_orientation) % 360, 6)
+    def _local_orientation(orientation: float) -> float:
+        return round((orientation - switch_orientation) % 360, 6)
 
     footprints: List[Dict[str, Any]] = []
-    for footprint in (switch, board.FindFootprintByReference(DIODE_REFERENCE)):
-        pads = []
-        for pad in footprint.Pads():
+    for footprint in (switch, backend.find_footprint(board, DIODE_REFERENCE)):
+        pads: List[Dict[str, Any]] = []
+        for pad in backend.get_pads(footprint):
             layers = [
-                board.GetLayerName(layer)
-                for layer in pad.GetLayerSet().CuStack()
-                if board.IsLayerEnabled(layer)
+                backend.get_layer_name(board, layer)
+                for layer in backend.get_copper_layers(pad)
+                if backend.is_layer_enabled(board, layer)
             ]
             pads.append(
                 {
-                    "number": pad.GetNumber(),
-                    "net": pad.GetNetname(),
-                    "attribute": _pad_attribute(pad),
-                    "orientation_deg": _local_orientation(pad),
+                    "number": backend.get_pad_number(pad),
+                    "net": backend.get_net_name(pad),
+                    "attribute": backend.get_pad_attribute(pad),
+                    "orientation_deg": _local_orientation(
+                        backend.get_pad_orientation(pad)
+                    ),
                     "layers": layers,
-                    **_positions(pad.GetPosition()),
+                    **_positions(backend.get_position(pad)),
                 }
             )
         pads.sort(
@@ -160,18 +148,17 @@ def dump_pair_pads(board: pcbnew.BOARD) -> Dict[str, Any]:
                 p["switch_local"]["y_nm"],
             )
         )
-        fpid = footprint.GetFPID()
         footprints.append(
             {
-                "reference": footprint.GetReference(),
-                "footprint": f"{fpid.GetLibNickname()}:{fpid.GetLibItemName()}",
-                "orientation_deg": _local_orientation(footprint),
-                "layer": "B.Cu" if footprint.IsFlipped() else "F.Cu",
-                **_positions(footprint.GetPosition()),
+                "reference": backend.get_reference(footprint),
+                "footprint": backend.get_library_id(footprint),
+                "orientation_deg": _local_orientation(get_orientation(footprint)),
+                "layer": "B.Cu" if backend.is_flipped(footprint) else "F.Cu",
+                **_positions(get_position(footprint)),
                 "pads": pads,
             }
         )
-    return {"kicad_version": pcbnew.Version(), "footprints": footprints}
+    return {"kicad_version": KICAD_VERSION_STRING, "footprints": footprints}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
