@@ -14,6 +14,14 @@ jobs:
           command: |
             # resolute image ships standalone hatch, pip cannot install it there
             command -v hatch >/dev/null || pip3 install --no-cache-dir hatch
+            # GTK of resolute loads icons in bwrap sandbox, which does not work here.
+            # It is used anyway, unless it fails with a message known to the loader
+            # (glycin), and KiCad 11 crashes without icons. Fail with such message.
+            if command -v bwrap >/dev/null; then
+              printf '#!/bin/sh\necho "bwrap: Creating new namespace failed" >&2\nexit 1\n' \
+                > /usr/local/bin/bwrap
+              chmod +x /usr/local/bin/bwrap
+            fi
       - run:
           name: Run tests
           command: |
