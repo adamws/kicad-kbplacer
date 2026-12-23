@@ -35,6 +35,7 @@ from .backend import Vector
 from .board_modifier import (
     Board,
     Footprint,
+    get_footprint,
     get_orientation,
     get_position,
     position_in_rotated_coordinates,
@@ -103,7 +104,7 @@ def build_pair_board(
 
 def dump_pair_pads(board: Board) -> Dict[str, Any]:
     """Describe pads of a board made by `build_pair_board`."""
-    switch = backend.find_footprint(board, SWITCH_REFERENCE)
+    switch = get_footprint(board, SWITCH_REFERENCE)
     origin = get_position(switch)
     switch_orientation = get_orientation(switch)
 
@@ -121,7 +122,7 @@ def dump_pair_pads(board: Board) -> Dict[str, Any]:
         return round((orientation - switch_orientation) % 360, 6)
 
     footprints: List[Dict[str, Any]] = []
-    for footprint in (switch, backend.find_footprint(board, DIODE_REFERENCE)):
+    for footprint in (switch, get_footprint(board, DIODE_REFERENCE)):
         pads: List[Dict[str, Any]] = []
         for pad in backend.get_pads(footprint):
             layers = [

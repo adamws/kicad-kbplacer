@@ -577,7 +577,7 @@ class BoardModifier:
             f"using coordinate system rotated by {angle} degree(s)"
         )
 
-        end = None
+        end: Union[Vector, bool, None] = None
         # if in line, use one track segment
         if pos1.x == pos2.x or pos1.y == pos2.y:
             end = self.add_track_segment_by_points(pos1, pos2, **track_args)

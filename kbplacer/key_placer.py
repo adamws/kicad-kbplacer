@@ -1225,13 +1225,13 @@ class KeyPlacer(BoardModifier):
 
         matrix_net_names = key_matrix.matrix_nets()
         matrix_pads = {net: pads[net] for net in matrix_net_names}
-        for net, pads in matrix_pads.items():
+        for net, net_pads in matrix_pads.items():
             logger.info(f"Routing {net} pads")
-            distances = calculate_distance_matrix(pads)
+            distances = calculate_distance_matrix(net_pads)
             result = prim_mst(distances)
             for i, j in result:
-                p1 = pads[i]
-                p2 = pads[j]
+                p1 = net_pads[i]
+                p2 = net_pads[j]
                 if backend.get_parent_id(p1) != backend.get_parent_id(p2):
                     self.route(p1, p2)
 
