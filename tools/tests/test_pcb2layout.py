@@ -814,6 +814,24 @@ def test_verify_ignores_annotations_and_origin(
     )
 
 
+def test_stabilizer_with_annotation_of_neighbour(library, tmp_path) -> None:
+    keyboard = get_keyboard([[{"w": 2}, "0,0"], [{"x": 0.5}, "1,0"]])
+    pcb = generate_pcb(library, keyboard, tmp_path)
+    board = backend.load_board(str(pcb))
+    wide = backend.find_footprint(board, "SW1")
+    other = backend.find_footprint(board, "SW2")
+    backend.set_reference(wide, "SW2")
+    backend.set_reference(other, "SW1")
+
+    opts = pcb2layout.Options()
+    footprints, pattern = pcb2layout.find_switch_footprints(board, opts)
+    switches = pcb2layout.collect_switches(footprints, pattern, opts.hybrid_encoders)
+    pcb2layout.find_stabilizers(board, switches, pattern, opts, key_distance=19.1)
+    stabilizers = {s.reference: s.stabilizer for s in switches}
+    assert stabilizers["SW1"] is None
+    assert stabilizers["SW2"].reference == "ST1"
+
+
 def test_verify_score(library, tmp_path) -> None:
     keyboard = load(KLE_LAYOUTS / "planck.json", annotate=True)
     pcb = generate_pcb(library, keyboard, tmp_path)

@@ -317,6 +317,10 @@ def find_stabilizers(
     pattern = (
         pattern_to_regex(opts.stabilizer_pattern) if opts.stabilizer_pattern else None
     )
+
+    def _is_centered(switch: Switch, stab: Stabilizer) -> bool:
+        return math.dist(switch.position, stab.position) <= EPS * key_distance
+
     switch_refs = {s.reference for s in switches}
     stabilizers = [
         f
@@ -339,6 +343,10 @@ def find_stabilizers(
             or switch.stabilizer is not None
             # annotations of switches and stabilizers may be unrelated
             or math.dist(switch.position, stab.position) > key_distance
+            or (
+                not _is_centered(switch, stab)
+                and any(_is_centered(s, stab) for s in switches)
+            )
         ):
             switch = None
             # stabilizer footprints are usually centered at switch position
