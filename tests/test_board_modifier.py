@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
         pytest.param(
             KicadGeometry,
             id="kicad-geometry",
-            marks=requires_pcbnew("KiCad's geometry"),
+            marks=requires_pcbnew("KiCad's geometry, KiCad 11 uses Python one"),
         ),
         pytest.param(
             PythonGeometry,

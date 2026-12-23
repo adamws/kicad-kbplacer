@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections import defaultdict
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -22,6 +23,7 @@ import pytest
 from kbplacer import geometry as g
 from kbplacer.board_modifier import BoardModifier
 from kbplacer.edge_generator import build_board_outline_around_footprints
+from kbplacer.element_position import Side
 from kbplacer.geometry_backend import (
     GEOMETRY,
     PYTHON_GEOMETRY_SINCE,
@@ -31,7 +33,8 @@ from kbplacer.geometry_backend import (
 )
 from kbplacer.swig_geometry import footprint_hull_points
 
-from .board_api import create_board
+from .board_api import Point, create_board
+from .board_snapshot import snapshot_board
 from .conftest import KICAD_VERSION, get_footprints_dir, pcbnew, requires_pcbnew
 
 MM = 1_000_000
@@ -157,14 +160,70 @@ class TestGeometrySelection:
         assert isinstance(modifier.geometry, expected)
 
 
+KICAD = KicadGeometry()
+PYTHON = PythonGeometry()
+requires_kicad_geometry = requires_pcbnew("KiCad's geometry, KiCad 11 uses Python one")
+
+
+@pytest.mark.parametrize("outline_delta", [1.5, 0, -1.5])
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        pytest.param(KICAD, id="kicad", marks=requires_kicad_geometry),
+        pytest.param(
+            PYTHON,
+            id="python",
+            marks=pytest.mark.skipif(
+                KICAD_VERSION < PYTHON_GEOMETRY_SINCE,
+                reason="Python geometry is used from KiCad 10 only",
+            ),
+        ),
+    ],
+)
+def test_board_outline_is_closed(request, tmpdir, geometry, outline_delta) -> None:
+    rng = random.Random(1234)
+    board = create_board()
+    for i in range(12):
+        library, name = rng.choice(_footprint_library(request))
+        footprint = board.add_footprint(library, name, f"X{i}")
+        footprint.position = Point(
+            rng.randint(-100 * MM, 100 * MM), rng.randint(-100 * MM, 100 * MM)
+        )
+        footprint.orientation = rng.choice([0, 90, 180, 270, rng.uniform(0, 360)])
+        if rng.random() < 0.3:
+            footprint.side = Side.BACK
+
+    with board.kbplacer() as kb:
+        footprints = [kb.item(f) for f in board.footprints]
+        build_board_outline_around_footprints(
+            kb.board, outline_delta, footprints, geometry
+        )
+
+    path = f"{tmpdir}/test.kicad_pcb"
+    board.save(path)
+    neighbours = defaultdict(list)
+    for _, _, start, end in snapshot_board(path)["outline"]:
+        neighbours[tuple(start)].append(tuple(end))
+        neighbours[tuple(end)].append(tuple(start))
+    assert neighbours
+    # each corner joins two segments, and all corners are reachable from any of them
+    assert all(len(n) == 2 for n in neighbours.values())
+    reached, queue = set(), [next(iter(neighbours))]
+    while queue:
+        corner = queue.pop()
+        if corner not in reached:
+            reached.add(corner)
+            queue.extend(neighbours[corner])
+    assert reached == set(neighbours)
+
+
 # --- shadow tests: KiCad (SWIG) against Python geometry -------------------------
 
 requires_both_geometries = pytest.mark.skipif(
     pcbnew is None or KICAD_VERSION < PYTHON_GEOMETRY_SINCE,
-    reason="Python geometry is used from KiCad 10, KiCad's own needs SWIG pcbnew",
+    reason="compares Python implementation with KiCad's own (SWIG pcbnew), "
+    "only KiCad 10 has both",
 )
-KICAD = KicadGeometry()
-PYTHON = PythonGeometry()
 
 
 def _footprint_library(request) -> List[Tuple[str, str]]:
@@ -281,16 +340,15 @@ def test_outline_offset_matches_kicad(request, seed) -> None:
             )
 
 
-@requires_pcbnew("compares with KiCad's geometry")
 @pytest.mark.parametrize("outline_delta", [1.5, 0, -1.5])
 @pytest.mark.parametrize(
     "geometry",
     [
-        pytest.param(KICAD, id="kicad"),
+        pytest.param(KICAD, id="kicad", marks=requires_kicad_geometry),
         pytest.param(PYTHON, id="python", marks=requires_both_geometries),
     ],
 )
-def test_board_outline(request, geometry, outline_delta) -> None:
+def test_board_outline_matches_kicad(request, geometry, outline_delta) -> None:
     rng = random.Random(1234)
     board = pcbnew.CreateEmptyBoard()
     footprints = _random_footprints(request, board, rng, 12)
@@ -301,9 +359,6 @@ def test_board_outline(request, geometry, outline_delta) -> None:
     build_board_outline_around_footprints(board, outline_delta, footprints, geometry)
     actual = _edge_segments(board)
 
-    # every segment connects to exactly one other at each end: one closed loop
-    ends = [p for seg in actual for p in seg]
-    assert all(ends.count(p) == 2 for p in ends)
     tolerance = DEFLATE_TOLERANCE_NM if outline_delta < 0 else 2
     assert _outline_distance(expected, actual) <= tolerance
     if outline_delta >= 0:
