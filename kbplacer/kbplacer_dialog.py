@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import gettext
 import json
 import logging
 import os
@@ -29,37 +28,15 @@ from .kle_serial import (
     get_keyboard_from_file,
     keyboard_to_url,
 )
+from .language import get_current_kicad_language, get_plugin_translator
 
 logger = logging.getLogger(__name__)
 TEXT_CTRL_EXTRA_SPACE = 25
 
-# Most of the phrases used in this plugin are already in use in KiCad.
-# It means that we get translations for free using `wx.GetTranslation`.
 # All strings translated with 'wx_' are expected to be a part of
-# KiCad's translation files. All remaining will be translated with
-# another custom mechanism or will remain default.
+# KiCad's translation files. All remaining are translated with
+# plugin's own files, see `language.py`.
 wx_ = wx.GetTranslation
-
-# Currently there is no elegant way to check which language is loaded by KiCad.
-# This feature has been requested here:
-#   https://gitlab.com/kicad/code/kicad/-/issues/10573
-# Until then, use workaroud - request translation with wx_ and use result
-# in lookup table. This lookup should contain all installed languages defined
-# in translation/pofiles/LINGUAS_INSTALL.
-KICAD_TRANSLATIONS_LOOKUP = {
-    "Sprache": "de",
-    "Set Language": "en",
-    "Seleccionar idioma": "es",
-    "Aseta Kieli": "fi",
-    "言語設定": "ja",
-    "언어 설정": "ko",
-    "Taal instellen": "nl",
-    "Ustaw język": "pl",
-    "Установить язык": "ru",
-    "Nastaviť jazyk": "sk",
-    "Встановити мову": "uk",
-    "設定語言": "zh_CN",
-}
 
 
 @dataclass
@@ -117,24 +94,6 @@ class WindowState:
             layout_offset=layout_offset,
             **data,
         )
-
-
-def get_current_kicad_language() -> str:
-    kicad_lang = KICAD_TRANSLATIONS_LOOKUP.get(wx_("Set Language"), "en")
-    # some languages require additional lookup to detect correctly,
-    # for example es vs es_MX:
-    if kicad_lang == "es" and wx_("Enabled:") == "Activado:":
-        # es: Enabled -> Habilitado, es_MX: Enabled -> Activado
-        kicad_lang = "es_MX"
-    return kicad_lang
-
-
-def get_plugin_translator(lang: str = "en"):
-    localedir = os.path.join(os.path.dirname(__file__), "locale")
-    trans = gettext.translation(
-        "kbplacer", localedir=localedir, languages=(lang,), fallback=True
-    )
-    return trans.gettext
 
 
 def get_file_picker(*args, **kwargs) -> wx.FilePickerCtrl:
@@ -880,21 +839,22 @@ class ConnectionWidget(wx.Panel):
 
     def __show_status(self) -> None:
         status = self.__status
-        kicad = f"KiCad {status.version}"
+        version = status.version
         colour, text = {
             ConnectionState.CONNECTING: (self.ORANGE, self._("Connecting...")),
             ConnectionState.READY: (
                 self.GREEN,
-                f"{kicad}, {os.path.basename(status.board_path)}",
+                f"KiCad {version}, {os.path.basename(status.board_path)}",
             ),
             ConnectionState.NO_BOARD: (
                 self.ORANGE,
-                f"{kicad}, " + self._("no saved board is open"),
+                f"KiCad {version}, " + self._("no saved board is open"),
             ),
             ConnectionState.BUSY: (self.ORANGE, self._("KiCad is busy")),
             ConnectionState.UNSUPPORTED: (
                 self.RED,
-                f"{kicad} " + self._("is not supported, use its own plugin button"),
+                f"KiCad {version} "
+                + self._("is not supported, use its own plugin button"),
             ),
             ConnectionState.DISCONNECTED: (self.RED, self._("Not connected")),
         }[status.state]

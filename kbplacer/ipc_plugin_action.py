@@ -14,15 +14,26 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
 import wx
 from kipy import KiCad
 
-from .ipc_connection import TOKEN_VARIABLE, ConnectionState, KicadConnection
+from .ipc_connection import (
+    TOKEN_VARIABLE,
+    ConnectionState,
+    ConnectionStatus,
+    KicadConnection,
+    connect,
+)
+from .language import load_kicad_translations, read_language
 
 APP_NAME = "kbplacer"
+IDENTIFIER = "com.github.adamws.kicad-kbplacer"
+
+logger = logging.getLogger(__name__)
 
 UNSUPPORTED_MESSAGE = (
     "This button works only with KiCad 10.0.6 and newer.\n"
@@ -42,6 +53,23 @@ def _use_only_ipc() -> None:
     """Without this `pcbnew` module would be used when there is one: always on KiCad 10. On
     KiCad 11 it may belong to another KiCad, installed in the same system"""
     sys.modules["pcbnew"] = None  # type: ignore[assignment]
+
+
+def _use_kicad_language(status: ConnectionStatus) -> None:
+    """Without connection it is the language of the system"""
+    kicad_cli = shutil.which("kicad-cli") or ""
+    language = None
+    if status.version:
+        try:
+            kicad = connect(status.address)
+            kicad_cli = kicad.get_kicad_binary_path("kicad-cli")
+            # there is no request for the language, but its settings are in the same place
+            settings = Path(kicad.get_plugin_settings_path(IDENTIFIER)).parents[1]
+            language = read_language(settings / "kicad_common.json")
+        except Exception as e:  # noqa: BLE001
+            # not important enough to stop
+            logger.info(f"Could not get language of KiCad: {e!r}")
+    load_kicad_translations(kicad_cli, language)
 
 
 def _run(*, started_by_kicad: bool) -> None:
@@ -80,7 +108,7 @@ def _run(*, started_by_kicad: bool) -> None:
         board_log = Path(document.path).with_name(plugin_dialog.LOG_FILE)
         if document.path and board_log.resolve() != log_file.resolve():
             plugin_dialog.start_logging(str(board_log), KICAD_VERSION_STRING)
-            logging.getLogger(__name__).info(f"GUI state: {state}")
+            logger.info(f"GUI state: {state}")
             log_file = board_log
 
         # the board can be edited when the dialog is open, so read it just now
@@ -96,6 +124,7 @@ def _run(*, started_by_kicad: bool) -> None:
     else:
         initial_state = plugin_dialog.initialize_here("unknown")
     log_file = log_file.absolute()
+    _use_kicad_language(status)
     try:
         plugin_dialog.show(None, initial_state, _run_on_open_board, connection)
     finally:

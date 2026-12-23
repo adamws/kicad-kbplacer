@@ -20,7 +20,7 @@ import threading
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from .defaults import IPC_PLUGIN_SINCE
 
@@ -99,10 +99,17 @@ def _to_url(address: str) -> str:
     return address if "://" in address else SCHEME + address
 
 
+def connect(address: str) -> Any:
+    """Without token, it is accepted also by KiCad which was started later on the same
+    socket"""
+    from kipy import KiCad  # noqa: PLC0415
+
+    return KiCad(_to_url(address), kicad_token="", timeout_ms=TIMEOUT_MS)
+
+
 def check_connection(address: str) -> ConnectionStatus:
     """Ask KiCad about its version and the open board"""
     import pynng  # noqa: PLC0415
-    from kipy import KiCad  # noqa: PLC0415
     from kipy.errors import ApiError, ConnectionError  # noqa: PLC0415
     from kipy.proto.common import ApiStatusCode  # noqa: PLC0415
     from kipy.proto.common.types import DocumentType  # noqa: PLC0415
@@ -111,8 +118,7 @@ def check_connection(address: str) -> ConnectionStatus:
         return ConnectionStatus(address, state, version, board_path)
 
     version = ""
-    # without token it is accepted also by KiCad which was started later on the same socket
-    kicad = KiCad(_to_url(address), kicad_token="", timeout_ms=TIMEOUT_MS)
+    kicad = connect(address)
     try:
         kicad_version = kicad.get_version()
         version = f"{kicad_version.major}.{kicad_version.minor}.{kicad_version.patch}"

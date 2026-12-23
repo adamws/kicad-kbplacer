@@ -39,7 +39,10 @@ class TranslateHook(BuildHookInterface):
             ]
         for lang in install_languages:
             po_file = f"{self.DIRNAME}/../translation/pofiles/{lang}.po"
-            dst = f"{locale_directory}/{lang}/LC_MESSAGES"
+            # python looks for upper case region
+            name, _, region = lang.partition("_")
+            name = f"{name}_{region.upper()}" if region else name
+            dst = f"{locale_directory}/{name}/LC_MESSAGES"
             os.makedirs(dst)
             self.app.display_info(f"\t{lang}", end="")
             res = subprocess.run(

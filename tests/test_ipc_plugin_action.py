@@ -225,6 +225,18 @@ def test_plugin_shows_errors(kicad, entrypoint) -> None:
     assert "missing.json" in message
 
 
+@requires_supported
+def test_plugin_uses_language_of_kicad(kicad, entrypoint, tmp_path) -> None:
+    open_board(kicad, {})
+    (settings,) = (tmp_path / "config").glob("*/kicad_common.json")
+    content = json.loads(settings.read_text(encoding="utf-8"))
+    content.setdefault("system", {})["language"] = "Deutsch"
+    settings.write_text(json.dumps(content), encoding="utf-8")
+    run_plugin(kicad, entrypoint)
+    directory = Path(kicad.board.document.project.path)
+    assert "Language: de\n" in (directory / "kbplacer.log").read_text(encoding="utf-8")
+
+
 def test_plugin_refuses_older_kicad(kicad, entrypoint) -> None:
     open_board(kicad, {})
     env = {**kicad.environment, "FAKE_KICAD_VERSION": "9.0.9"}
