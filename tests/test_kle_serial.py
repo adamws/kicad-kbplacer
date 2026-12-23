@@ -547,6 +547,35 @@ def test_collapse_ignores_decal_keys_in_default_key_group() -> None:
     assert len(result.alternative_keys) == 1
 
 
+def test_collapse_position_without_float_errors() -> None:
+    # as floats: 6.6 + (0.6 - 5.6) = 1.5999999999999996
+    # fmt: off
+    layout = [
+        [{"y":0.6},"0,0\n\n\n0,0"],
+        ["1,0\n\n\n0,0"],
+        [{"y":3},"0,0\n\n\n0,1"],
+        ["1,0\n\n\n0,1","1,1\n\n\n0,1"]
+    ]
+    # fmt: on
+    result = _layout_collapse(layout)
+    assert [(k.x, k.y) for k in result.keys] == [(0, 0.6), (0, 1.6)]
+    # only the one which is not a duplicate
+    assert [(k.x, k.y) for k in result.alternative_keys] == [(1, 1.6)]
+
+
+def test_collapse_detects_duplicated_keys_of_different_width() -> None:
+    # center is the same but as floats: 0.14 + 1.5 != 1.14 + 0.5
+    # fmt: off
+    layout = [
+        [{"x":0.14,"w":3},"0,0\n\n\n0,0"],
+        [{"x":0.14},"0,1\n\n\n0,1","0,0\n\n\n0,1"]
+    ]
+    # fmt: on
+    result = _layout_collapse(layout)
+    assert [(k.x, k.y) for k in result.keys] == [(0.14, 0)]
+    assert [(k.x, k.y) for k in result.alternative_keys] == [(0.14, 0)]
+
+
 def test_collapse_detects_duplicated_keys() -> None:
     # middle alternative key should be removed because it belongs to the same net,
     # and although it is different size than default choice, the center of a switch

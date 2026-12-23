@@ -468,11 +468,13 @@ class MatrixAnnotatedKeyboard(Keyboard):
         seen = {}
         new_alternatives = []
 
-        def _int(value: float) -> Union[int, float]:
+        def _round(value: float) -> Union[int, float]:
+            # same accuracy as in the parser
+            value = round(value, 6)
             return int(value) if int(value) == value else value
 
         def _key_center(key: Key) -> Tuple[Union[int, float], Union[int, float]]:
-            return (_int(key.x + key.width / 2), _int(key.y + key.height / 2))
+            return (_round(key.x + key.width / 2), _round(key.y + key.height / 2))
 
         def _key_props(key: Key):
             props = (
@@ -509,8 +511,8 @@ class MatrixAnnotatedKeyboard(Keyboard):
                     move_x = anchor.x - group_anchor.x
                     move_y = anchor.y - group_anchor.y
                     for k in keys:
-                        k.x = _int(k.x + move_x)
-                        k.y = _int(k.y + move_y)
+                        k.x = _round(k.x + move_x)
+                        k.y = _round(k.y + move_y)
                         props = _key_props(k)
                         if props not in seen:
                             seen[props] = True
