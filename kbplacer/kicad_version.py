@@ -64,4 +64,6 @@ KICAD_VERSION = _parse_version(KICAD_VERSION_STRING)
 if KICAD_VERSION == ():
     logger.warning("Could not determine KiCad version")
 
-USE_IPC = KICAD_VERSION >= IPC_SINCE
+# KiCad 10 has both APIs. SWIG is used there, unless `ipc_plugin_action.py` blocked the import
+_is_pcbnew_blocked = "pcbnew" in sys.modules and sys.modules["pcbnew"] is None
+USE_IPC = KICAD_VERSION >= IPC_SINCE or _is_pcbnew_blocked

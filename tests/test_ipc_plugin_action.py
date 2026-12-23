@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Runs the plugin of KiCad >= 11 as KiCad does: as a process connected to its window,
+"""Runs the IPC plugin as KiCad does: as a process connected to its window,
 and without KiCad, when it must find the window on its own"""
 
 import json
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from kbplacer.defaults import IPC_SINCE
+from kbplacer.defaults import IPC_PLUGIN_SINCE
 
 from .board_snapshot import snapshot_board
 from .conftest import KICAD_VERSION
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
     reason="Needs KiCad with IPC API in a virtual display",
 )
 requires_supported = pytest.mark.skipif(
-    KICAD_VERSION < IPC_SINCE, reason="Older KiCads use the SWIG plugin"
+    KICAD_VERSION < IPC_PLUGIN_SINCE, reason="Older KiCads use the SWIG plugin"
 )
 
 ROOT = Path(__file__).parents[1]
@@ -124,48 +124,97 @@ def standalone(kicad, tmp_path):
     return {"env": env, "cwd": directory}
 
 
-def open_board(kicad, state):
+def open_board(kicad, state, example="2x2"):
     from kbplacer.kbplacer_dialog import WindowState  # noqa: PLC0415
 
     state = {**json.loads(str(WindowState())), **state}
-    kicad.open(ROOT / "examples/2x2/keyboard-before.kicad_pcb")
+    kicad.open(ROOT / "examples" / example / "keyboard-before.kicad_pcb")
     directory = Path(kicad.board.document.project.path)
     # the dialog starts with settings from the previous run
     (directory / "kbplacer.log").write_text(f"INFO: GUI state: {json.dumps(state)}\n")
     return state
 
 
+def diodes(position_option, template_path):
+    return {
+        "annotation_format": "D{}",
+        "position_option": position_option,
+        "position": None,
+        "template_path": template_path,
+    }
+
+
+COMPLEX = "2x3-rotations-custom-diode-with-track-and-complex-footprint"
+
+
 @requires_supported
-def test_plugin_changes_open_board(kicad, entrypoint, tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("example", "state"),
+    [
+        pytest.param("2x2", {"generate_outline": True, "outline_delta": 1.0}, id="2x2"),
+        pytest.param(
+            "2x2", {"template_path": "{example}/keyboard-after.kicad_pcb"}, id="copy"
+        ),
+        pytest.param(COMPLEX, {"diode_info": diodes("Relative", "")}, id="relative"),
+        pytest.param(
+            COMPLEX,
+            {"diode_info": diodes("Relative", "{output}/saved.kicad_pcb")},
+            id="save-template",
+        ),
+        pytest.param(
+            COMPLEX,
+            {"diode_info": diodes("Preset", "{example}/diode_template.kicad_pcb")},
+            id="load-template",
+        ),
+    ],
+)
+def test_plugin_changes_open_board(kicad, entrypoint, tmp_path, example, state) -> None:
     from kbplacer.backend import save_board  # noqa: PLC0415
     from kbplacer.kbplacer_dialog import WindowState  # noqa: PLC0415
     from kbplacer.kbplacer_plugin import run_from_gui  # noqa: PLC0415
 
-    example = ROOT / "examples/2x2"
-    state = {
-        "layout_path": str(example / "kle.json"),
-        "route_rows_and_columns": True,
-        "generate_outline": True,
-        "outline_delta": 1.0,
-    }
-    state = open_board(kicad, state)
+    directory = ROOT / "examples" / example
 
+    def _state(output: Path) -> dict:
+        output.mkdir()
+        text = json.dumps({"layout_path": "{example}/kle.json", **state})
+        text = text.replace("{example}", str(directory))
+        return json.loads(text.replace("{output}", str(output)))
+
+    open_board(kicad, _state(tmp_path / "plugin"), example)
     before = {i.id.value for i in kicad.board.get_footprints()}
-    title, connection = run_plugin(kicad, entrypoint).splitlines()
+    title, connection, *others = run_plugin(kicad, entrypoint).splitlines()
     assert title == "kbplacer"
+    assert others in ([], ["kbplacer warning"])
     assert re.fullmatch(r"KiCad [0-9.]+, board.kicad_pcb OK", connection)
     assert {i.id.value for i in kicad.board.get_footprints()} == before
 
     result = tmp_path / "result.kicad_pcb"
     kicad.board.save_as(str(result))
-    # same as without the window
+    # same as without the window, on KiCad 10 it is also comparison with SWIG
     expected = tmp_path / "expected.kicad_pcb"
-    shutil.copyfile(example / "keyboard-before.kicad_pcb", expected)
-    save_board(run_from_gui(str(expected), WindowState.from_dict(state)), str(expected))
+    shutil.copyfile(directory / "keyboard-before.kicad_pcb", expected)
+    expected_state = {
+        **json.loads(str(WindowState())),
+        **_state(tmp_path / "expected"),
+    }
+    save_board(
+        run_from_gui(str(expected), WindowState.from_dict(expected_state)),
+        str(expected),
+    )
     snapshot = snapshot_board(str(result))
     assert snapshot["tracks"]
-    assert snapshot["outline"]
+    assert bool(snapshot["outline"]) == state.get("generate_outline", False)
     assert snapshot == snapshot_board(str(expected))
+
+    saved = [
+        f"{d}/saved.kicad_pcb" for d in (tmp_path / "plugin", tmp_path / "expected")
+    ]
+    if "saved.kicad_pcb" in json.dumps(state):
+        template = snapshot_board(saved[0])
+        assert template["footprints"]
+        assert template["tracks"]
+        assert template == snapshot_board(saved[1])
 
 
 @requires_supported
@@ -179,7 +228,7 @@ def test_plugin_shows_errors(kicad, entrypoint) -> None:
 def test_plugin_refuses_older_kicad(kicad, entrypoint) -> None:
     open_board(kicad, {})
     env = {**kicad.environment, "FAKE_KICAD_VERSION": "9.0.9"}
-    assert "only with KiCad 11" in run_plugin(kicad, entrypoint, env=env)
+    assert "only with KiCad 10.0.6" in run_plugin(kicad, entrypoint, env=env)
 
 
 def test_standalone_without_kicad(kicad, entrypoint, standalone) -> None:

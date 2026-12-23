@@ -2,22 +2,28 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""KiCad >= 11: reading boards from KiCad and writing them back, using its IPC API.
+"""Reading boards from KiCad and writing them back, using its IPC API.
 
 Boards from files are opened by `kicad-cli api-server` running in the background, which
 is started when it is needed for the first time. It can have one board open, so these are
 swapped. It works on copies in a temporary directory: KiCad puts lock and settings files
 next to boards which it opens, and a board must not change until it is saved.
+
+KiCad 10 does not have `api-server`. Only the board open in its window can be changed, files
+of templates are read and written by `pcbnew_files.py`.
 """
 
 from __future__ import annotations
 
 import atexit
 import functools
+import json
 import logging
 import math
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import weakref
 from pathlib import Path
@@ -45,8 +51,10 @@ from kipy.proto.board import board_types_pb2
 from kipy.proto.board.board_commands_pb2 import BoardFlipDirection
 from kipy.proto.common.types import DocumentType, KiCadObjectType, base_types_pb2
 
+from ..defaults import IPC_SINCE
 from ..geometry import arc_points, convex_hull, round_half_away
-from ..kicad_version import find_kicad_cli
+from ..kicad_version import KICAD_VERSION, find_kicad_cli
+from ..plugin_error import PluginError
 from . import polygons
 from .model import (
     ARC,
@@ -81,6 +89,8 @@ from .model import (
 logger = logging.getLogger(__name__)
 
 TIMEOUT_MS = 60_000
+
+HAS_API_SERVER = KICAD_VERSION >= IPC_SINCE
 
 ITEM_TYPES = [
     KiCadObjectType.KOT_PCB_FOOTPRINT,
@@ -149,6 +159,9 @@ class Document:
         for name, c in self.native.get_netclass_for_nets(nets).items():
             board.netclasses[name] = NetClass(c.clearance or 0, c.track_width or 0)
 
+    def read_rules(self) -> DesignRules:
+        return _read_rules(self.native)
+
     def push_board(self, board: Board) -> None:
         _push_items(self.native, board)
 
@@ -195,6 +208,27 @@ class OpenDocument:
         del with_project
         self.native.save_as(str(path), overwrite=True, include_project=False)
 
+    def read_rules(self) -> DesignRules:
+        if HAS_API_SERVER:
+            return _read_rules(self.native)
+        # there is no request for them, changes which were not saved yet are not seen
+        project = Path(self.path).with_suffix(".kicad_pro")
+        try:
+            content = json.loads(project.read_text(encoding="utf-8"))
+            rules = content["board"]["design_settings"]["rules"]
+        except (OSError, ValueError, KeyError):
+            logger.info(f"There are no design rules in {project}, using default")
+            rules = {}
+        default = DesignRules()
+
+        def _get(name: str, default_value: int) -> int:
+            return round(rules[name] * 1e6) if name in rules else default_value
+
+        return DesignRules(
+            _get("min_clearance", default.min_clearance),
+            _get("min_hole_clearance", default.hole_clearance),
+        )
+
 
 class _Server:
     def __init__(self) -> None:
@@ -206,6 +240,9 @@ class _Server:
     @property
     def kicad(self) -> KiCad:
         if self._kicad is None:
+            if not HAS_API_SERVER:
+                msg = "KiCad older than 11 can't open files using its IPC API"
+                raise RuntimeError(msg)
             path = find_kicad_cli()
             if not path:
                 msg = "Could not find `kicad-cli`, it is needed to open boards"
@@ -245,6 +282,8 @@ class _Server:
 
 
 _server = _Server()
+# KiCad's window, if there is any
+_window: Optional[KiCad] = None
 
 
 # reading
@@ -458,15 +497,19 @@ def _read_track(native: Any) -> Track:
     return track
 
 
+def _read_rules(native: Any) -> DesignRules:
+    constraints = native.get_design_rules().rules.constraints
+    return DesignRules(constraints.min_clearance, constraints.hole_clearance)
+
+
 def _read_board(path: str, document: Any) -> Board:
     native = document.native
     layers = [x for x in native.get_enabled_layers() if F_CU <= x <= B_CU]
-    constraints = native.get_design_rules().rules.constraints
     board = Board(
         path=path,
         nets=[n.name for n in native.get_nets()],
         copper_layers=sorted(layers),
-        rules=DesignRules(constraints.min_clearance, constraints.hole_clearance),
+        rules=document.read_rules(),
         document=document,
     )
     for native_item in native.get_items(ITEM_TYPES):
@@ -607,8 +650,12 @@ def _new_native_track(track: Track) -> Any:
         native = Via()
         native.diameter = track.width
         native.drill_diameter = track.drill
+        if not track.is_through:
+            native.type = ViaType.VT_BLIND
+            native.padstack.drill.start_layer = track.layer
+            native.padstack.drill.end_layer = track.bottom_layer
     else:
-        native = KiCadTrack()
+        native = ArcTrack() if track.kind == ARC else KiCadTrack()
         native.width = track.width
         native.layer = track.layer
     native.proto.id.value = track.id
@@ -626,21 +673,112 @@ def _apply_track(track: Track, native: Any) -> Any:
     return native
 
 
+# files, KiCad 10
+
+
+def _run_pcbnew(*args: str) -> None:
+    script = Path(__file__).with_name("pcbnew_files.py")
+    result = subprocess.run(
+        [sys.executable, str(script), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        logger.error(f"{script.name} failed: {result.stderr}")
+        reason = (result.stderr.strip() or "unknown error").splitlines()[-1]
+        msg = (
+            "IPC API of KiCad 10 can't open files of templates, and it was not possible "
+            f"to use `pcbnew` module for that: {reason}\n"
+            "Use the other button of the plugin or KiCad 11"
+        )
+        raise PluginError(msg)
+
+
+def _read_file(path: str) -> Board:
+    """Without what is needed only for boards which are going to be changed"""
+    if not Path(path).is_file():
+        raise FileNotFoundError(path)
+    with tempfile.TemporaryDirectory(prefix="kbplacer-") as directory:
+        result = Path(directory) / "board.json"
+        _run_pcbnew("read", str(path), str(result))
+        content = json.loads(result.read_text(encoding="utf-8"))
+    board = Board(path=str(path), nets=content["nets"])
+    for data in content["footprints"]:
+        data["position"] = Vector(*data["position"])
+        data["pads"] = [
+            Pad(
+                id=pad["id"],
+                number=pad["number"],
+                position=Vector(*pad["position"]),
+                angle=0,
+                attribute="",
+                layers=[],
+                shapes={},
+                net=pad["net"],
+            )
+            for pad in data["pads"]
+        ]
+        board.footprints.append(Footprint(**data, board=board))
+    for data in content["tracks"]:
+        for name in {"start", "end", "mid"} & data.keys():
+            data[name] = Vector(*data[name])
+        board.tracks.append(Track(**data, board=board))
+    return board
+
+
+def _write_file(
+    path: str, footprints: Sequence[Footprint], tracks: Sequence[Track]
+) -> None:
+    """Footprints must be copies of these from the open board"""
+    nets = {p.net for f in footprints for p in f.pads} | {t.net for t in tracks}
+    names = ["kind", "start", "end", "mid", "width", "layer", "bottom_layer", "drill"]
+    names += ["is_through", "net"]
+    template = {
+        "nets": sorted(nets - {""}),
+        "footprints": [
+            {
+                "source": f.native.id.value,
+                "reference": f.reference,
+                "position": f.position,
+                "angle": f.angle,
+                "flipped": f.flipped,
+                "pad_nets": [p.net for p in f.pads],
+            }
+            for f in footprints
+        ],
+        "tracks": [{n: getattr(t, n) for n in names} for t in tracks],
+    }
+    assert _window is not None
+    with tempfile.TemporaryDirectory(prefix="kbplacer-") as directory:
+        content = Path(directory) / "template.json"
+        content.write_text(json.dumps(template), encoding="utf-8")
+        source = Path(directory) / "source.kicad_pcb"
+        _window.get_board().save_as(str(source), include_project=False)
+        _run_pcbnew("write", str(content), str(source), str(Path(path).absolute()))
+
+
 # functions of the backend
 
 
 def load_board(path: str) -> Board:
+    if not HAS_API_SERVER:
+        return _read_file(path)
     return _read_board(str(path), Document.of_file(Path(path)))
 
 
 def load_template(path: str) -> Board:
     """Board to be only read"""
+    if not HAS_API_SERVER:
+        return _read_file(path)
     return _read_board(str(path), Document.of_file(Path(path), read_only=True))
 
 
 def get_open_document() -> OpenDocument:
     """KiCad's window, when it started this process as a plugin"""
-    return OpenDocument(KiCad(timeout_ms=TIMEOUT_MS).get_board())
+    global _window  # noqa: PLW0603
+    _window = KiCad(timeout_ms=TIMEOUT_MS)
+    return OpenDocument(_window.get_board())
 
 
 def read_open_board(document: OpenDocument) -> Board:
@@ -670,6 +808,9 @@ def save_template(
     path: str, footprints: Sequence[Footprint], tracks: Sequence[Track]
 ) -> None:
     """Save items, which are not on any board, as a new board without project"""
+    if not HAS_API_SERVER:
+        _write_file(path, footprints, tracks)
+        return
     board = create_board(path)
     for item in footprints:
         item.board = board
@@ -757,7 +898,8 @@ def _text_to_draw(footprint: Footprint, graphic: Graphic) -> Tuple[Text, float]:
 
 
 def _read_text_shapes(texts: List[Text]) -> None:
-    for text, shapes in zip(texts, _server.kicad.get_text_as_shapes(texts)):
+    kicad = _server.kicad if HAS_API_SERVER or _window is None else _window
+    for text, shapes in zip(texts, kicad.get_text_as_shapes(texts)):
         points = []
         for shape in shapes.proto.shapes:
             for graphic in _read_shape(shape):

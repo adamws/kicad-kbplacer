@@ -22,7 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from .defaults import IPC_SINCE
+from .defaults import IPC_PLUGIN_SINCE
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ def check_connection(address: str) -> ConnectionStatus:
             kicad_version.major,
             kicad_version.minor,
             kicad_version.patch,
-        ) < IPC_SINCE:
+        ) < IPC_PLUGIN_SINCE:
             return _status(ConnectionState.UNSUPPORTED)
         documents = kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
     except ApiError as e:

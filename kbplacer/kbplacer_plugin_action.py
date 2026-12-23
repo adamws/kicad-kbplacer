@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Plugin for KiCad < 11. For newer see `ipc_plugin_action.py`"""
+"""Plugin which uses SWIG, for KiCad < 11. The other one is `ipc_plugin_action.py`"""
 
 from __future__ import annotations
 

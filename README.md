@@ -128,7 +128,13 @@ created `dist/kbplacer-*.zip` as a new directory in KiCad's plugin directory, fo
 
 KiCad API is not needed there. The question about enabling it, which shows when the plugin is
 installed, can be answered with `No`. When it is enabled, there are two icons of the plugin on the
-toolbar and the second one is only for KiCad 11. It can be hidden in
+toolbar:
+
+- ![icon](kbplacer/icon.png) works on all versions
+- ![icon-ipc](resources/toolbar-icon-ipc.png) uses the API, like on KiCad 11. It needs KiCad 10.0.6 or
+  newer and the same [dependencies](#kicad-11)
+
+Both give the same results, the one which is not used can be hidden in
 `Preferences -> PCB Editor -> Plugins`.
 
 #### Using the plugin

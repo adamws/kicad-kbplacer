@@ -2,8 +2,9 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Plugin for KiCad >= 11, which starts it in a new process and gives it access to the IPC
-API with environment variables.
+"""Plugin which uses the IPC API: the only one for KiCad 11, on KiCad 10 the user can choose
+between it and `kbplacer_plugin_action.py`. KiCad starts it in a new process and gives it
+access to the API with environment variables.
 
 It can be also started without KiCad (`python -m kbplacer.ipc_plugin_action`), then it
 connects to KiCad which is already running or waits for it.
@@ -24,7 +25,7 @@ from .ipc_connection import TOKEN_VARIABLE, ConnectionState, KicadConnection
 APP_NAME = "kbplacer"
 
 UNSUPPORTED_MESSAGE = (
-    "This button works only with KiCad 11 and newer.\n"
+    "This button works only with KiCad 10.0.6 and newer.\n"
     "Use the other button of the plugin, which does not need KiCad API.\n\n"
     "This one can be hidden in Preferences > PCB Editor > Plugins."
 )
@@ -38,8 +39,8 @@ def _prefer_running_kicad() -> None:
 
 
 def _use_only_ipc() -> None:
-    """Version of KiCad is taken from its `pcbnew` module when there is one, but it may
-    belong to another KiCad, installed in the same system"""
+    """Without this `pcbnew` module would be used when there is one: always on KiCad 10. On
+    KiCad 11 it may belong to another KiCad, installed in the same system"""
     sys.modules["pcbnew"] = None  # type: ignore[assignment]
 
 
@@ -50,8 +51,8 @@ def _run(*, started_by_kicad: bool) -> None:
 
     connection = KicadConnection()
     status = connection.check()
-    # KiCad 9 and 10 show the button of this plugin too when their API is enabled, next to
-    # the button of the SWIG plugin. `plugin.json` can't tell which version is required.
+    # KiCad 9 shows the button of this plugin too when its API is enabled, next to the
+    # button of the SWIG plugin. `plugin.json` can't tell which version is required.
     if started_by_kicad and status.state == ConnectionState.UNSUPPORTED:
         wx.MessageBox(UNSUPPORTED_MESSAGE, APP_NAME, wx.OK | wx.ICON_INFORMATION)
         return
