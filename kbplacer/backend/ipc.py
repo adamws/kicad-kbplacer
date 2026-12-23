@@ -125,10 +125,10 @@ class Document:
     is_gui = False
 
     def __init__(self, name: str, *, read_only: bool = False) -> None:
-        self._directory = tempfile.TemporaryDirectory(
-            prefix="kbplacer-", ignore_cleanup_errors=True
-        )
-        self.path = Path(self._directory.name) / name
+        directory = tempfile.mkdtemp(prefix="kbplacer-")
+        # `TemporaryDirectory` can ignore errors only since python 3.10
+        weakref.finalize(self, shutil.rmtree, directory, ignore_errors=True)
+        self.path = Path(directory) / name
         self.read_only = read_only
 
     @staticmethod

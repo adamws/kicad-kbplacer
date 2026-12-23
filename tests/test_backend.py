@@ -77,7 +77,9 @@ def describe(name: str, directory: str) -> List[Dict[str, Any]]:
 @pytest.mark.parametrize("name", NAMES)
 def test_footprint_geometry(name, tmpdir) -> None:
     reference = json.loads(REFERENCE.read_text(encoding="utf-8"))[name]
-    for result, expected in zip(describe(name, str(tmpdir)), reference, strict=True):
+    results = describe(name, str(tmpdir))
+    assert len(results) == len(reference)
+    for result, expected in zip(results, reference):
         assert result["pads"] == expected["pads"]
         # KiCad approximates the margin around texts
         tolerance = 2000 if KICAD_VERSION >= (11,) else 0
