@@ -341,6 +341,10 @@ def test_swig_iterator_without_next(request, monkeypatch) -> None:
         "diode_template.kicad_pcb"
     )
     board = pcbnew.LoadBoard(template)
+    # SWIG 4.0 (KiCad 8) marks attribute cache of the class as invalid without clearing it.
+    # Python does not clear it on `delattr` then and could still find `next`. Lookup of
+    # anything not cached makes it valid again.
+    assert not hasattr(pcbnew.SwigPyIterator, "not_looked_up_before")
     monkeypatch.delattr(pcbnew.SwigPyIterator, "next")
     with pytest.raises(AttributeError, match="has no attribute 'next'"):
         board.GetTracks()
