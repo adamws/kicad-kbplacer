@@ -92,21 +92,11 @@ This works for KiCad older than 11.
 
 #### KiCad 11
 
-KiCad 11 has a new plugin system, which needs a separate package. It is not available in plugin
-repositories yet. To build it (requires [hatch](https://hatch.pypa.io) and `msgfmt` from `gettext`)
-run:
+KiCad 11 has a new plugin system, which requires enabled KiCad API. `Plugin and Content Manager` asks
+about it when the plugin is installed, it can be also enabled later in `Preferences -> Plugins`.
 
-```shell
-cd kicad11
-hatch build --target kicad-package
-```
-
-and unpack `plugins` directory from the created `dist/kbplacer_kicad11-*.zip` as a new directory in
-KiCad's plugin directory, for example `~/.local/share/kicad/11.0/plugins/kbplacer` on Linux.
-
-Then enable KiCad API in `Preferences -> Plugins`. KiCad creates python environment for the plugin
-and downloads its dependencies, the icon appears on the toolbar when it is done. On Linux these must be
-installed in the system:
+KiCad creates python environment for the plugin and downloads its dependencies, the icon appears on the
+toolbar when it is done. On Linux these must be installed in the system:
 
 - `wxPython` (`python3-wxgtk4.0` on Debian and Ubuntu), there are no binary packages which KiCad could
   download
@@ -115,6 +105,18 @@ installed in the system:
 > [!NOTE]
 > On KiCad 11 custom rules (`.kicad_dru` file) are not used when checking clearance of tracks, only
 > board constraints, netclasses and clearances defined in footprints and pads.
+
+For development activities, build the package with `hatch build --target kicad-package` (requires
+[hatch](https://hatch.pypa.io) and `msgfmt` from `gettext`) and unpack `plugins` directory from the
+created `dist/kbplacer-*.zip` as a new directory in KiCad's plugin directory, for example
+`~/.local/share/kicad/11.0/plugins/kbplacer` on Linux.
+
+#### KiCad 9 and 10
+
+KiCad API is not needed there. The question about enabling it, which shows when the plugin is
+installed, can be answered with `No`. When it is enabled, there are two icons of the plugin on the
+toolbar and the second one is only for KiCad 11. It can be hidden in
+`Preferences -> PCB Editor -> Plugins`.
 
 #### Using the plugin
 

@@ -16,6 +16,12 @@ from kipy import KiCad
 
 APP_NAME = "kbplacer"
 
+UNSUPPORTED_MESSAGE = (
+    "This button works only with KiCad 11 and newer.\n"
+    "Use the other button of the plugin, which does not need KiCad API.\n\n"
+    "This one can be hidden in Preferences > PCB Editor > Plugins."
+)
+
 
 def _prefer_running_kicad() -> None:
     """KiCad does not have to be in PATH, and there may be more than one version of it"""
@@ -24,9 +30,22 @@ def _prefer_running_kicad() -> None:
     os.environ["PATH"] = os.pathsep.join([directory, os.environ.get("PATH", "")])
 
 
+def _is_supported() -> bool:
+    """KiCad 9 and 10 show the button of this plugin too when their API is enabled, next to
+    the button of the SWIG plugin. `plugin.json` can't tell which version is required.
+    """
+    from .kicad_version import IPC_SINCE  # noqa: PLC0415
+
+    version = KiCad().get_version()
+    return (version.major, version.minor, version.patch) >= IPC_SINCE
+
+
 def _run() -> None:
     # version of KiCad is checked by import, when the right one must be already in PATH
     _prefer_running_kicad()
+    if not _is_supported():
+        wx.MessageBox(UNSUPPORTED_MESSAGE, APP_NAME, wx.OK | wx.ICON_INFORMATION)
+        return
 
     from . import plugin_dialog  # noqa: PLC0415
     from .backend.ipc import (  # noqa: PLC0415

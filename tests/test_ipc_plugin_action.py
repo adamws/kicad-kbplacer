@@ -17,16 +17,20 @@ from .board_snapshot import snapshot_board
 from .conftest import KICAD_VERSION
 
 pytestmark = pytest.mark.skipif(
+    KICAD_VERSION < (10,) or sys.platform != "linux",
+    reason="Needs KiCad with IPC API in a virtual display",
+)
+requires_supported = pytest.mark.skipif(
     KICAD_VERSION < HEADLESS_SINCE, reason="Older KiCads use the SWIG plugin"
 )
 
 ROOT = Path(__file__).parents[1]
-ENTRYPOINT = ROOT / "kicad11/kbplacer_action.py"
 
-# KiCad has `kbplacer` next to the entrypoint. Dialogs are closed as soon as they show
-RUN_PLUGIN = f"""
-import runpy, sys, wx
-sys.path.insert(0, {str(ROOT)!r})
+# Same as `python ENTRYPOINT` but dialogs are closed as soon as they show
+RUN_PLUGIN = """
+import pathlib, runpy, sys, wx
+entrypoint = sys.argv[1]
+sys.path[0] = str(pathlib.Path(entrypoint).parent)
 def accept(dialog):
     print(dialog.GetTitle())
     for child in dialog.GetChildren():
@@ -34,8 +38,21 @@ def accept(dialog):
             print(child.GetValue())
     return wx.ID_OK
 wx.Dialog.ShowModal = accept
-runpy.run_path({str(ENTRYPOINT)!r}, run_name="__main__")
+wx.MessageBox = lambda message, *args: print(message)
+runpy.run_path(entrypoint, run_name="__main__")
 """
+
+
+@pytest.fixture()
+def entrypoint(tmp_path) -> Path:
+    """Files placed as in the package installed by KiCad"""
+    directory = tmp_path / "com_github_adamws_kicad-kbplacer"
+    shutil.copytree(
+        ROOT / "kbplacer",
+        directory,
+        ignore=shutil.ignore_patterns("__pycache__", "presets"),
+    )
+    return Path(shutil.copy(ROOT / "kicad11/kbplacer_action.py", directory))
 
 
 @pytest.fixture()
@@ -47,9 +64,9 @@ def kicad(tmp_path):
     server.close()
 
 
-def run_plugin(kicad) -> str:
+def run_plugin(kicad, entrypoint) -> str:
     result = subprocess.run(
-        [sys.executable, "-c", RUN_PLUGIN],
+        [sys.executable, "-c", RUN_PLUGIN, str(entrypoint)],
         env=kicad.environment,
         capture_output=True,
         text=True,
@@ -72,7 +89,8 @@ def open_board(kicad, state):
     return state
 
 
-def test_plugin_changes_open_board(kicad, tmp_path) -> None:
+@requires_supported
+def test_plugin_changes_open_board(kicad, entrypoint, tmp_path) -> None:
     from kbplacer.backend import save_board  # noqa: PLC0415
     from kbplacer.kbplacer_dialog import WindowState  # noqa: PLC0415
     from kbplacer.kbplacer_plugin import run_from_gui  # noqa: PLC0415
@@ -87,7 +105,7 @@ def test_plugin_changes_open_board(kicad, tmp_path) -> None:
     state = open_board(kicad, state)
 
     before = {i.id.value for i in kicad.board.get_footprints()}
-    assert run_plugin(kicad).splitlines() == ["kbplacer"]
+    assert run_plugin(kicad, entrypoint).splitlines() == ["kbplacer"]
     assert {i.id.value for i in kicad.board.get_footprints()} == before
 
     result = tmp_path / "result.kicad_pcb"
@@ -102,8 +120,15 @@ def test_plugin_changes_open_board(kicad, tmp_path) -> None:
     assert snapshot == snapshot_board(str(expected))
 
 
-def test_plugin_shows_errors(kicad) -> None:
+@requires_supported
+def test_plugin_shows_errors(kicad, entrypoint) -> None:
     open_board(kicad, {"layout_path": "missing.json"})
-    title, error, message = run_plugin(kicad).splitlines()[:3]
+    title, error, message = run_plugin(kicad, entrypoint).splitlines()[:3]
     assert (title, error) == ("kbplacer", "kbplacer error")
     assert "missing.json" in message
+
+
+@pytest.mark.skipif(KICAD_VERSION >= HEADLESS_SINCE, reason="KiCad is supported")
+def test_plugin_refuses_older_kicad(kicad, entrypoint) -> None:
+    open_board(kicad, {})
+    assert "only with KiCad 11" in run_plugin(kicad, entrypoint)
