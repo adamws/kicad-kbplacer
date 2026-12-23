@@ -29,7 +29,6 @@ from typing import (
 import pcbnew
 
 from .board_modifier import (
-    KICAD_VERSION,
     BoardModifier,
     calculate_distance_matrix,
     duplicate_footprint,
@@ -59,6 +58,7 @@ from .connection_preset import (
     preset_items_to_tracks,
 )
 from .element_position import ElementInfo, ElementPosition, PositionOption
+from .kicad_version import KICAD_VERSION
 from .kle_serial import (
     Key,
     Keyboard,

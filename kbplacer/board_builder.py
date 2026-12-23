@@ -12,7 +12,6 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import pcbnew
 
-from .board_modifier import KICAD_VERSION
 from .builders_commons import matrix_net_name, uses_stabilizer
 from .footprint_loader import (
     FootprintIdentifier,
@@ -20,6 +19,7 @@ from .footprint_loader import (
     SwitchFootprintLoader,
     load_footprint,
 )
+from .kicad_version import KICAD_VERSION
 from .kle_serial import (
     Key,
     MatrixAnnotatedKeyboard,

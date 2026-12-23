@@ -8,7 +8,6 @@ import builtins
 import itertools
 import logging
 import math
-import re
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -22,6 +21,7 @@ from .geometry_backend import (
     PythonConnectivity,
     Shape,
 )
+from .kicad_version import KICAD_VERSION
 
 
 def ensure_swig_iterator_next() -> None:
@@ -39,10 +39,6 @@ def ensure_swig_iterator_next() -> None:
 ensure_swig_iterator_next()
 
 logger = logging.getLogger(__name__)
-version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", pcbnew.Version())
-KICAD_VERSION = tuple(map(int, version_match.groups())) if version_match else ()
-if KICAD_VERSION == ():
-    logger.warning("Could not determine KiCad version")
 
 
 def position_in_rotated_coordinates(

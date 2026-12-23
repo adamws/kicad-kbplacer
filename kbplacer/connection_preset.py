@@ -20,13 +20,13 @@ from typing import List, Optional
 import pcbnew
 
 from .board_modifier import (
-    KICAD_VERSION,
     duplicate_track,
     get_orientation,
     get_position,
     rotate,
 )
 from .element_position import ElementPosition, Side
+from .kicad_version import KICAD_VERSION
 from .preset_format import (
     DiodePlacement,
     Point,

@@ -25,8 +25,8 @@ import pcbnew
 from . import geometry
 from .connectivity import PAD, TRACK_KINDS, Connectivity
 from .geometry import Point
+from .kicad_version import KICAD_VERSION
 from .swig_geometry import (
-    KICAD_VERSION,
     connectivity_items,
     footprint_hull,
     pad_shape,

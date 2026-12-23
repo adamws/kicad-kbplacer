@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import pcbnew
 
-from .board_modifier import KICAD_VERSION
+from .kicad_version import KICAD_VERSION
 from .kle_serial import Key, is_iso_enter
 
 logger = logging.getLogger(__name__)
