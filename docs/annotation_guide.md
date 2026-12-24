@@ -108,3 +108,14 @@ keys are used at positions they were drawn at.
 
 Because layout provides mapping between switch (on layout) and its footprint, the schematic
 annotations can be sorted by X position (or not sorted at all).
+
+#### Layouts imported from QMK
+
+[QMK](https://docs.qmk.fm/reference_info_json#layouts) file with many layouts imported to
+Keyboard Layout Editor NG becomes a single layout with keys of all of them. Keys which are
+not in every layout are tagged with indices of layouts which have them. The tag is in the
+front left legend (`labels[9]`), for example `0` or `1;2`.
+
+Such layout works the same as the QMK file. Keys which share matrix position are the
+default and the alternative keys, all of them are used at positions they were drawn at.
+Tags of these keys must not have common indices and can't be mixed with VIA layout options.

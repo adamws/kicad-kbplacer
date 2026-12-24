@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 import unittest
-from copy import copy
+from copy import copy, deepcopy
 from pathlib import Path
 from typing import Tuple
 
@@ -774,6 +774,113 @@ def test_with_qmk_layouts(tmpdir, request, example, get_function) -> None:
         reference_collapsed = MatrixAnnotatedKeyboard.from_keyboard(reference)
         assert result.keys == reference_collapsed.keys
         assert result.alternative_keys == reference_collapsed.alternative_keys
+
+
+class TestLayoutMembership:
+    """Layouts imported from QMK by kle-ng, with indices of QMK layouts in labels[9]"""
+
+    ERROR = "Duplicate matrix position for default layout keys not allowed"
+
+    @staticmethod
+    def _get_keyboard(*labels: Tuple[str, ...]) -> Keyboard:
+        """Each key is bigger than the previous one and has the same position"""
+        keys = []
+        for i, (position, option, membership) in enumerate(labels):
+            key = Key(x=1, width=i + 1, width2=i + 1)
+            key.labels = [position, *7 * [""], option, membership]
+            keys.append(key)
+        return Keyboard(keys=keys)
+
+    @staticmethod
+    def _properties(keys):
+        return [
+            (
+                key.labels[0],
+                key.get_label(MatrixAnnotatedKeyboard.LAYOUT_OPTION_LABEL) or "",
+                (key.x, key.y, key.width, key.height),
+                (key.rotation_x, key.rotation_y, key.rotation_angle),
+            )
+            for key in keys
+        ]
+
+    # files saved by kle-ng after importing QMK file with the same name
+    @pytest.mark.parametrize("example", ["0_sixty", "wt60_a", "wt60_d"])
+    @pytest.mark.parametrize("internal", [False, True])
+    def test_same_as_qmk(self, request, tmpdir, example, internal) -> None:
+        data_dir = Path(request.fspath.dirname) / "data/qmk-layouts"
+        expected = get_annotated_keyboard_from_path_or_url(data_dir / f"{example}.json")
+        layout = data_dir / f"{example}-kle-ng.json"
+        if internal:
+            keyboard = get_keyboard_from_file(layout)
+            layout = Path(tmpdir) / "internal.json"
+            layout.write_text(keyboard.to_json())
+
+        result = get_annotated_keyboard_from_path_or_url(layout)
+        # alternative keys must not move
+        result.collapse()
+        keyboard_url_to_report(tmpdir, result)
+        assert result.alternative_keys
+        assert self._properties(result.keys_in_matrix_order()) == self._properties(
+            expected.keys_in_matrix_order()
+        )
+        for keys, expected_keys in [
+            (result.keys, expected.keys),
+            (result.alternative_keys, expected.alternative_keys),
+        ]:
+            assert sorted(self._properties(keys)) == sorted(
+                self._properties(expected_keys)
+            )
+
+        # the same when saved and loaded again
+        saved = Path(tmpdir) / "saved.json"
+        saved.write_text(result.to_keyboard().to_json())
+        loaded = get_annotated_keyboard_from_path_or_url(saved)
+        assert loaded.collapsed
+        assert loaded.to_keyboard() == result.to_keyboard()
+
+    def test_key_properties_and_input_preserved(self) -> None:
+        keyboard = self._get_keyboard(("0,0", "", "0"), ("0,0", "", "1"))
+        keyboard.keys[1].switchRotation = 180
+        keyboard.keys[1].sm = "rot_ec11"
+        before = deepcopy(keyboard)
+        result = MatrixAnnotatedKeyboard.from_keyboard(keyboard)
+        assert keyboard == before
+        (alternative,) = result.alternative_keys
+        assert (alternative.switchRotation, alternative.sm) == (180, "rot_ec11")
+
+    def test_variants_in_order_of_layouts(self) -> None:
+        keyboard = self._get_keyboard(
+            ("0,0", "", "3"), ("0,0", "", "2; 4"), ("0,1", "", "5"), ("0,0", "", "0;1")
+        )
+        result = MatrixAnnotatedKeyboard.from_keyboard(keyboard)
+        assert [(k.labels[0], k.width) for k in result.keys] == [("0,1", 3), ("0,0", 4)]
+        assert [k.width for k in result.alternative_keys] == [2, 1]
+        assert [k.labels[8] for k in result.alternative_keys] == ["0,2", "0,3"]
+
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            pytest.param([("", "0;1"), ("", "1;2")], id="common-layout"),
+            pytest.param([("", ""), ("", "1")], id="shared-key"),
+            pytest.param([("", "0"), ("", "Fn")], id="not-a-tag"),
+            pytest.param([("", "0"), ("", "1,2")], id="wrong-separator"),
+            pytest.param([("0,0", "0"), ("1,0", "1")], id="other-options"),
+        ],
+    )
+    def test_duplicates_not_allowed(self, labels) -> None:
+        keyboard = self._get_keyboard(*[("0,0", *label) for label in labels])
+        with pytest.raises(RuntimeError, match=self.ERROR):
+            MatrixAnnotatedKeyboard.from_keyboard(keyboard)
+
+    def test_via_layout_with_numbers_in_legends(self) -> None:
+        # the same label can be an ordinary legend of layout with via options
+        keyboard = self._get_keyboard(("0,0", "2,0", "1"), ("0,0", "2,1", "2"))
+        keyboard.keys[1].x = 5
+        result = MatrixAnnotatedKeyboard.from_keyboard(keyboard)
+        assert not result.collapsed
+        result.collapse()
+        (alternative,) = result.alternative_keys
+        assert (alternative.x, alternative.labels[8]) == (1, "2,1")
 
 
 class TestQmkCorruptedData:

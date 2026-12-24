@@ -18,7 +18,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from enum import Enum, auto
 from itertools import chain
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Type, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, Union
 
 from .lzstring import LZString
 
@@ -352,6 +352,8 @@ class Keyboard:
 class MatrixAnnotatedKeyboard(Keyboard):
     MATRIX_COORDINATES_LABEL = 0
     LAYOUT_OPTION_LABEL = 8
+    # used by kle-ng for layouts imported from QMK, see `_convert_layout_membership`
+    LAYOUT_MEMBERSHIP_LABEL = 9
 
     alternative_keys: List[Key] = field(default_factory=list)
     collapsed: bool = field(init=False)
@@ -371,6 +373,8 @@ class MatrixAnnotatedKeyboard(Keyboard):
     column_prefix: Optional[str] = field(init=False)
 
     def __post_init__(self: MatrixAnnotatedKeyboard) -> None:
+        membership_converted = self._convert_layout_membership()
+
         positions = []
         row_prefixes = []
         column_prefixes = []
@@ -406,9 +410,67 @@ class MatrixAnnotatedKeyboard(Keyboard):
             msg = "Duplicate matrix position for default layout keys not allowed"
             raise ValueError(msg)
 
-        self.collapsed = False
+        # keys of QMK layouts are always at their final positions
+        self.collapsed = membership_converted
         self.row_prefix = row_prefixes[0]
         self.column_prefix = column_prefixes[0]
+
+    def _convert_layout_membership(self) -> bool:
+        """Define layout options of keys which use layout membership tags
+
+        QMK file with many layouts imported to kle-ng becomes a single layout with
+        keys of all of them. Key which is not in every layout is tagged with indices
+        of layouts which have it, for example "1;2".
+        Get the same options as `parse_qmk`, i.e. variants of a key have option 0 and
+        the first layout with given variant is the choice. Tags are not removed, so
+        the result can be saved and loaded again.
+
+        Returns False, without changing anything, if keys sharing matrix position
+        can't be told apart by the tags or if layout uses other layout options.
+        """
+        variants: Dict[Tuple[str, str], List[Key]] = defaultdict(list)
+        for key in self.keys:
+            if not key.ghost and not key.decal:
+                variants[self.get_matrix_position(key)].append(key)
+
+        options: Dict[int, str] = {}
+        for keys in variants.values():
+            if len(keys) == 1:
+                # the only variant, not an alternative even if some layouts lack it
+                options[id(keys[0])] = ""
+                continue
+            used: Set[int] = set()
+            for key in keys:
+                membership = self._get_layout_membership(key)
+                # layout can have only one key at given matrix position
+                if not membership or used & membership:
+                    return False
+                used |= membership
+                options[id(key)] = f"0,{min(membership)}"
+
+        if not any(options.values()):
+            return False
+
+        new_keys = []
+        for key in self.keys:
+            if option := options.get(id(key), ""):
+                key = copy.deepcopy(key)  # noqa: PLW2901
+                if not key.get_label(self.LAYOUT_OPTION_LABEL):
+                    key.set_label(self.LAYOUT_OPTION_LABEL, option)
+            if (key.get_label(self.LAYOUT_OPTION_LABEL) or "") != option:
+                return False
+            new_keys.append(key)
+
+        logger.info("Detected layout membership tags of layout imported from QMK")
+        # in the file keys are sorted by position on the drawing
+        self.keys = sorted(new_keys, key=self.get_layout_option)
+        return True
+
+    def _get_layout_membership(self, key: Key) -> Set[int]:
+        label = key.get_label(self.LAYOUT_MEMBERSHIP_LABEL) or ""
+        if re.match(r"^\s*\d+\s*(;\s*\d+\s*)*$", label):
+            return {int(index) for index in label.split(";")}
+        return set()
 
     def __is_alternative(self, key: Key) -> bool:
         if label := key.get_label(self.LAYOUT_OPTION_LABEL):
